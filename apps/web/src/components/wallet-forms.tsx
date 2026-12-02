@@ -242,6 +242,12 @@ function PaymentResult({ account, reference }: { account: Account; reference: st
   return (
     <dl className="payment-detail" aria-live="polite">
       <div><dt>Statut</dt><dd><PaymentBadge payment={payment} /></dd></div>
+      {payment.status === 'REJECTED' && (
+        <div>
+          <dt>Motif du refus</dt>
+          <dd>Le solde disponible au moment du paiement était insuffisant. Aucun montant débité.</dd>
+        </div>
+      )}
       <div><dt>Montant</dt><dd><Money amount={payment.amount} /></dd></div>
       <div><dt>Date</dt><dd>{formatDate(payment.createdAt)}</dd></div>
       <div><dt>Référence</dt><dd>{payment.reference}</dd></div>
