@@ -25,7 +25,11 @@ Les données locales restent dans le volume PostgreSQL. Pour configurer un lance
 
 ## Tester les fonctionnalités
 
-Dans le portefeuille, créez un compte avec 100 000 FCFA et envoyez un paiement de 30 000 FCFA. Le solde passe à 70 000 FCFA. Sélectionnez le paiement dans l’historique pour afficher sa référence complète. Une demande interrompue propose un rejeu avec la clé initiale. Le compte de démonstration est conservé dans l’onglet pendant sa session.
+### Depuis le portefeuille web
+
+Créez un compte avec 100 000 FCFA et envoyez un paiement de 30 000 FCFA. Le solde passe à 70 000 FCFA et la répartition affiche 30 000 FCFA débités. Sélectionnez une ligne de l’historique pour ouvrir son détail en lecture seule. Utilisez la recherche ou `Ctrl+K` (`⌘K` sur Mac) pour saisir une référence. Une demande interrompue propose un rejeu avec la clé initiale. Le compte de démonstration est conservé dans l’onglet pendant sa session.
+
+### Depuis l’API
 
 Créez un compte de démonstration avec 100 000 FCFA.
 
@@ -75,12 +79,14 @@ Les montants sont des chaînes décimales entières de 1 à 19 chiffres, sans si
 
 ```bash
 pnpm test           # Validation et précision
-pnpm test:web       # Précision côté navigateur et conservation de la clé de rejeu
-pnpm test:e2e       # HTTP, migration, PostgreSQL et couverture sur une pile Docker neuve
+pnpm test:web       # Précision des montants, refus métier et conservation de la clé de rejeu
+pnpm test:e2e       # HTTP, PostgreSQL et rejeu après redémarrage de l’API dans Docker
 pnpm test:mutation  # Stryker et mutations ciblées sur l’API et le schéma
 pnpm verify        # Lint, compilation, types, tests, mutations et audit des dépendances
 ```
 
 Les tests Docker créent et suppriment leurs propres conteneurs, réseau et volume. Ils utilisent des comptes synthétiques. Les rapports de mutation sont générés dans `apps/api/reports/`.
+
+La dernière campagne a validé 17 tests HTTP, le scénario de redémarrage de l’API, 4 tests frontend et la détection de 80 mutations.
 
 Voir les [choix techniques](docs/architecture.md) et la [matrice des scénarios et des preuves](docs/testing/payments.md).
