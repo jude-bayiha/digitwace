@@ -1,6 +1,6 @@
 # Digitwace
 
-Mini-système de paiement sur solde en FCFA. Le monorepo pnpm contient l’API NestJS, la migration PostgreSQL, les tests automatisés et leurs commandes.
+Mini-système de paiement sur solde en FCFA. Le monorepo pnpm contient le portefeuille web React dans `apps/web` et l’API NestJS dans `apps/api`.
 
 ## Installation et démarrage
 
@@ -9,9 +9,12 @@ Prérequis pour la vérification complète. Node.js 22.13+ ou 24, pnpm 10.33.0 e
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev
+pnpm dev:web
 ```
 
-Compose démarre PostgreSQL, applique les migrations Prisma puis expose l’API sur `http://127.0.0.1:3000`. Vous pouvez utiliser `DIGITWACE_PORT=3001 pnpm dev` si le port 3000 est occupé.
+Compose démarre PostgreSQL, applique les migrations Prisma puis expose l’API sur `http://127.0.0.1:3000`. Ouvrez le portefeuille à `http://localhost:5173`. Le serveur web héberge les composants shadcn/ui, Tailwind CSS et la police Red Hat Display. Il transmet les requêtes `/api` à l’API locale.
+
+Si le port 3000 est occupé, lancez `DIGITWACE_PORT=3001 pnpm dev`, puis `DIGITWACE_API_URL=http://127.0.0.1:3001 pnpm dev:web`. Pour servir la compilation du frontend, acheminez `/api/*` vers le serveur NestJS en retirant le préfixe `/api`.
 
 ```bash
 curl -fsS http://127.0.0.1:3000/health/ready
@@ -21,6 +24,8 @@ docker compose --project-name digitwace-dev -f apps/api/compose.yaml -f apps/api
 Les données locales restent dans le volume PostgreSQL. Pour configurer un lancement hors Docker, définissez `DATABASE_URL` dans le processus ou dans `apps/api/.env`, puis lancez `pnpm --filter @digitwace/api migrate`, `pnpm build` et `pnpm --filter @digitwace/api start`.
 
 ## Tester les fonctionnalités
+
+Dans le portefeuille, créez un compte avec 100 000 FCFA et envoyez un paiement de 30 000 FCFA. Le solde passe à 70 000 FCFA. Sélectionnez le paiement dans l’historique pour afficher sa référence complète. Une demande interrompue propose un rejeu avec la clé initiale. Le compte de démonstration est conservé dans l’onglet pendant sa session.
 
 Créez un compte de démonstration avec 100 000 FCFA.
 
@@ -70,6 +75,7 @@ Les montants sont des chaînes décimales entières de 1 à 19 chiffres, sans si
 
 ```bash
 pnpm test           # Validation et précision
+pnpm test:web       # Précision côté navigateur et conservation de la clé de rejeu
 pnpm test:e2e       # HTTP, migration, PostgreSQL et couverture sur une pile Docker neuve
 pnpm test:mutation  # Stryker et mutations ciblées sur l’API et le schéma
 pnpm verify        # Lint, compilation, types, tests, mutations et audit des dépendances
