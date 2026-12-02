@@ -6,13 +6,15 @@
     "node": "^22.13.0 || ^24.0.0"
   },
   "scripts": {
-    "build": "pnpm --filter @digitwace/api build",
-    "typecheck": "pnpm --filter @digitwace/api typecheck",
-    "lint": "pnpm --filter @digitwace/api lint",
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm -r run typecheck",
+    "lint": "pnpm -r run lint",
     "test": "pnpm --filter @digitwace/api test",
     "test:e2e": "pnpm --filter @digitwace/api test:e2e",
     "test:mutation": "pnpm --filter @digitwace/api test:mutation",
-    "verify": "pnpm --filter @digitwace/api verify && pnpm audit",
-    "dev": "docker compose --project-name digitwace-dev -f apps/api/compose.yaml -f apps/api/compose.local.yaml up --build --wait"
+    "verify": "pnpm --filter @digitwace/web verify && pnpm --filter @digitwace/api verify && pnpm audit",
+    "dev": "docker compose --project-name digitwace-dev -f apps/api/compose.yaml -f apps/api/compose.local.yaml up --build --wait",
+    "dev:web": "pnpm --filter @digitwace/web dev",
+    "test:web": "pnpm --filter @digitwace/web test"
   }
 }
