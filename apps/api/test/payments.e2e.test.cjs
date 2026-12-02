@@ -502,18 +502,39 @@ test('ACC-A replays a lost account creation and serializes concurrent initializa
   assert.deepEqual(await durable(recovered.body), totals('70000', 1, 0));
 
   const other = randomBytes(32).toString('base64url');
-  const results = await Promise.all([initialize(other), initialize(other)]);
+  const hash = createHash('sha256').update(other).digest('hex');
+  const gate = await db.connect();
+  const pending = [];
+  try {
+    await gate.query('BEGIN');
+    const { rows: [session] } = await gate.query('SELECT pg_backend_pid() AS pid');
+    await gate.query('INSERT INTO "User" (id, "tokenHash", balance, "creationBalance") VALUES ($1, $2, 100000, 100000)',
+      [randomUUID(), hash]);
+    pending.push(initialize(other), initialize(other));
+    for (const attempt of pending) void attempt.catch(() => {});
+    await waitForBlockedSessions(session.pid, 2);
+  } finally {
+    try {
+      await gate.query('ROLLBACK');
+    } finally {
+      gate.release();
+      await Promise.allSettled(pending);
+    }
+  }
+  const results = await Promise.all(pending);
   assert.deepEqual(results.map(result => result.status).sort(), [200, 201]);
   assert.deepEqual(results[0].body, results[1].body);
-  const { rows: [row] } = await db.query('SELECT count(*)::int AS count FROM "User" WHERE "tokenHash" = $1',
-    [createHash('sha256').update(other).digest('hex')]);
+  const { rows: [row] } = await db.query('SELECT count(*)::int AS count FROM "User" WHERE "tokenHash" = $1', [hash]);
   assert.equal(row.count, 1);
 });
 
 test('ACC-B rejects invalid initialization credentials and isolates independent accounts', async () => {
+  const count = () => db.query('SELECT count(*)::int AS count FROM "User"').then(result => result.rows[0].count);
+  const before = await count();
   for (const invalid of ['', 'short', 'A'.repeat(42) + 'B']) {
     assert.equal((await initialize(invalid)).status, 400);
   }
+  assert.equal(await count(), before);
   const token = randomBytes(32).toString('base64url');
   const owner = (await initialize(token)).body;
   const other = (await initialize(randomBytes(32).toString('base64url'))).body;
