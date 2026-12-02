@@ -52,6 +52,18 @@ const mutations = [
     '',
     /Missing expected rejection/,
   ],
+  [
+    'omit-hosted-location-prefix', 'PAY-L', 'api/gateway.js',
+    "createApp('/api')", 'createApp()', /\/api\/v1\/users\//,
+  ],
+  [
+    'ignore-account-creation-conflict', 'ACC-A', `${api}/src/account.service.ts`,
+    'account.creationBalance !== balance', 'false', /200 !== 409/,
+  ],
+  [
+    'allow-noncanonical-creation-credential', 'ACC-B', `${api}/src/account.guard.ts`,
+    "token && Buffer.from(token, 'base64url').toString('base64url') === token", 'token', /201 !== 400/,
+  ],
 ];
 
 const files = [
@@ -85,6 +97,7 @@ for (const [name, scenario, path, before, after, assertion] of mutations) {
 
     const run = spawnSync('bash', ['ci/e2e.sh', `^${scenario} `], {
       cwd: join(workspace, api),
+      env: { ...process.env, E2E_EXTENDED: scenario === 'PAY-L' ? '1' : '' },
       encoding: 'utf8',
       maxBuffer: 2 * 1024 * 1024,
     });
