@@ -21,6 +21,7 @@ export class PaymentService {
 
   pay(userId: string, amount: bigint, idempotencyKey: string) {
     const operation = async (tx: Prisma.TransactionClient) => {
+      await this.database.requireWriter(tx);
       // Lock the account before reading either its balance or the idempotency record.
       const [account] = await tx.$queryRaw<{ balance: bigint }[]>`
         SELECT balance FROM "User" WHERE id = ${userId}::uuid FOR UPDATE
@@ -63,21 +64,33 @@ export class PaymentService {
   }
 
   async detail(userId: string, reference: string) {
-    const payment = await this.database.payment.findUnique({ where: { userId, reference } });
+    const payment = await this.database.readFromWriter(tx => tx.payment.findUnique({ where: { userId, reference } }));
     if (!payment) throw new ApiError(404, 'PAYMENT_NOT_FOUND', 'Payment not found');
     return paymentView(payment);
   }
 
-  async history(userId: string, limit: number, cursor?: string) {
+  history(userId: string, limit: number, cursor?: string) {
+    return this.database.readFromWriter(tx => this.historyPage(tx, userId, limit, cursor));
+  }
+
+  wallet(userId: string, limit: number) {
+    return this.database.readFromWriter(async tx => {
+      const account = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { balance: true } });
+      const page = await this.historyPage(tx, userId, limit);
+      return { ...page, balance: account.balance.toString() };
+    });
+  }
+
+  private async historyPage(tx: Prisma.TransactionClient, userId: string, limit: number, cursor?: string) {
     const position = cursor
-      ? await this.database.payment.findUnique({
+      ? await tx.payment.findUnique({
           where: { userId, reference: cursor },
           select: { createdAt: true, reference: true },
         })
       : null;
     if (cursor && !position) throw new ApiError(404, 'PAYMENT_NOT_FOUND', 'Payment cursor not found');
 
-    const rows = await this.database.payment.findMany({
+    const rows = await tx.payment.findMany({
       where: {
         userId,
         ...(position && {

@@ -589,3 +589,36 @@ test('PAY-H3 returns every reference exactly once across a full 100-payment page
   const references = [...first.body.payments, ...last.body.payments].map(payment => payment.reference);
   assert.deepEqual(new Set(references), expected);
 });
+
+test('DIST-S wallet balance and history use the same snapshot across a concurrent commit', async () => {
+  const user = await create('100');
+  const path = '/v1/users/' + user.id + '/wallet?limit=8';
+  const read = () => request(path, { token: user.token });
+  assert.equal((await request(path)).status, 401);
+  const other = await create('0');
+  assert.equal((await request(path, { token: other.token })).status, 404);
+  const gate = await db.connect();
+  let pending;
+  try {
+    await gate.query('BEGIN');
+    await gate.query('LOCK TABLE "Payment" IN ACCESS EXCLUSIVE MODE');
+    const { rows: [root] } = await gate.query('SELECT pg_backend_pid() AS pid');
+    await gate.query('UPDATE "User" SET balance=75 WHERE id=$1', [user.id]);
+    await gate.query(`INSERT INTO "Payment" (reference, "userId", amount, status, "idempotencyKey")
+      VALUES ($1,$2,25,'SUCCEEDED','snapshot')`, [randomUUID(), user.id]);
+    pending = read();
+    pending.catch(() => {});
+    await waitForBlockedSessions(root.pid, 1);
+    await gate.query('COMMIT');
+    const before = await pending;
+    assert.equal(before.status, 200);
+    assert.deepEqual(before.body, { balance: '100', payments: [], nextCursor: null });
+    const after = await read();
+    assert.equal(after.body.balance, '75');
+    assert.equal(after.body.payments[0].amount, '25');
+  } finally {
+    await gate.query('ROLLBACK');
+    gate.release();
+    if (pending) await Promise.allSettled([pending]);
+  }
+});

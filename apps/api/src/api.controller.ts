@@ -42,6 +42,19 @@ export class ApiController {
     return account;
   }
 
+  @Post('users/replayable')
+  createReplayable(@Body() body: unknown, @Headers('authorization') authorization: string | undefined,
+    @Res({ passthrough: true }) response: ApiResponse) {
+    if (!authorization) throw new ApiError(400, 'INVALID_CREATION_TOKEN', 'Bearer token required');
+    return this.createUser(body, authorization, response);
+  }
+
+  @Get('users/:userId/wallet')
+  @UseGuards(AccountGuard)
+  wallet(@Param('userId', uuid) userId: string, @Req() request: AccountRequest, @Query('limit') limit?: string) {
+    return this.payments.wallet(this.ownedAccount(userId, request), pageSize(limit));
+  }
+
   @Get('users/:userId/balance')
   @UseGuards(AccountGuard)
   getBalance(@Param('userId', uuid) userId: string, @Req() request: AccountRequest) {
