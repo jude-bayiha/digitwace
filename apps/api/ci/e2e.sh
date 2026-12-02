@@ -72,6 +72,19 @@ echo "E2E verify exit status $test_status"
 if (( test_status != 0 )); then exit "$test_status"; fi
 
 if [[ -z "$test_pattern" ]]; then
+  fixture="$("${compose[@]}" run --rm --no-deps -T verify node test/restart.e2e.cjs seed)"
+  runtime="$("${compose[@]}" ps -q api)"
+  started="$(docker inspect --format '{{.State.StartedAt}}' "$runtime")"
+  "${compose[@]}" restart --timeout 10 api
+  "${compose[@]}" up -d --no-deps --no-recreate --wait --wait-timeout 40 api
+  restarted="$(docker inspect --format '{{.State.StartedAt}}' "$runtime")"
+  if [[ "$started" == "$restarted" ]]; then
+    echo "PAY-K the API process did not restart" >&2
+    exit 1
+  fi
+  printf '%s' "$fixture" | "${compose[@]}" run --rm --no-deps -T verify node test/restart.e2e.cjs verify
+  unset fixture
+
   mkdir -p reports
   coverage_dir="$(mktemp -d reports/.v8.XXXXXX)"
   "${compose[@]}" stop --timeout 10 api
