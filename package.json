@@ -15,7 +15,8 @@
     "verify": "pnpm --filter @digitwace/web verify && pnpm --filter @digitwace/api verify && pnpm audit",
     "dev": "docker compose --project-name digitwace-dev -f apps/api/compose.yaml -f apps/api/compose.local.yaml up --build --wait",
     "dev:web": "pnpm --filter @digitwace/web dev",
-    "test:web": "pnpm --filter @digitwace/web test"
+    "test:web": "pnpm --filter @digitwace/web test",
+    "test:ha": "timeout 600 bash apps/api/ci/ha-e2e.sh"
   },
   "devDependencies": {
     "@vercel/nft": "1.11.18"

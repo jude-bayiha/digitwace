@@ -1,0 +1,47 @@
+# Disposable PostgreSQL nodes. Every promoted node requires another synchronous standby.
+x-standby: &standby
+  image: postgres:16.15-alpine
+  user: postgres
+  entrypoint: ["/bin/sh", "-ec"]
+  command:
+    - |
+      pg_basebackup -c fast -d "host=$$UPSTREAM user=digitwace application_name=wallet_standby" -D "$$PGDATA" -R -X stream
+      chmod 700 "$$PGDATA"
+      exec postgres -c synchronous_commit=remote_apply -c 'synchronous_standby_names=FIRST 1 (wallet_standby)'
+services:
+  database:
+    command: ["postgres", "-c", "synchronous_commit=remote_apply"]
+  standby:
+    <<: *standby
+    environment:
+      PGPASSWORD: digitwace-local
+      UPSTREAM: database
+  replacement:
+    <<: *standby
+    environment:
+      PGPASSWORD: digitwace-local
+      UPSTREAM: standby
+  standby-api:
+    extends:
+      file: compose.yaml
+      service: api
+    environment:
+      REQUIRE_SYNC_REPLICA: "true"
+      DATABASE_URL: postgresql://digitwace:digitwace-local@standby:5432/digitwace
+  restored:
+    image: postgres:16.15-alpine
+    environment:
+      POSTGRES_DB: digitwace
+      POSTGRES_USER: digitwace
+      POSTGRES_PASSWORD: digitwace-local
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U digitwace -d digitwace"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  restored-api:
+    extends:
+      file: compose.yaml
+      service: api
+    environment:
+      DATABASE_URL: postgresql://digitwace:digitwace-local@restored:5432/digitwace
