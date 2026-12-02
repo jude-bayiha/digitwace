@@ -1,0 +1,11 @@
+.artifacts/
+.concord/
+.openidea/
+.env*
+**/.env*
+**/node_modules/
+**/dist/
+**/reports/
+**/coverage/
+**/.stryker-tmp/
+apps/api/src/generated/

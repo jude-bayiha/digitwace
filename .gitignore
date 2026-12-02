@@ -4,6 +4,7 @@ dist/
 coverage/
 reports/
 .stryker-tmp/
-.env
+.env*
 .artifacts/
 apps/api/src/generated/
+.vercel/
