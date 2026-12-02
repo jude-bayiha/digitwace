@@ -2,6 +2,8 @@
 
 Mini-système de paiement sur solde en FCFA. Le monorepo pnpm contient le portefeuille web React dans `apps/web` et l’API NestJS dans `apps/api`.
 
+**[Ouvrir la démonstration sur Vercel](https://digitwace.vercel.app)**. Créez un compte avec le solde proposé de 100 000 FCFA, puis effectuez un paiement de 30 000 FCFA pour voir le solde passer à 70 000 FCFA. La démonstration utilise des fonds fictifs et s’ouvre sans installation ni connexion à Vercel.
+
 ## Installation et démarrage
 
 Prérequis pour la vérification complète. Node.js 22.13+ ou 24, pnpm 10.33.0 et Docker avec le plugin Compose.
@@ -34,11 +36,13 @@ Créez un compte avec 100 000 FCFA et envoyez un paiement de 30 000 FCFA. Le sol
 Créez un compte de démonstration avec 100 000 FCFA.
 
 ```bash
-API=http://127.0.0.1:3000
+API=https://digitwace.vercel.app/api
 curl -i "$API/v1/users" \
   -H 'Content-Type: application/json' \
   -d '{"initialBalance":"100000"}'
 ```
+
+Pour lancer les mêmes commandes en local, utilisez `API=http://127.0.0.1:3000`.
 
 Recopiez `id` et `token` de la réponse. Envoyez un paiement de 30 000 FCFA, puis relancez la même commande. Les réponses sont `201` puis `200`, avec la même référence.
 
@@ -90,3 +94,19 @@ Les tests Docker créent et suppriment leurs propres conteneurs, réseau et volu
 La dernière campagne a validé 17 tests HTTP, le scénario de redémarrage de l’API, 4 tests frontend et la détection de 80 mutations.
 
 Voir les [choix techniques](docs/architecture.md) et la [matrice des scénarios et des preuves](docs/testing/payments.md).
+
+## Déploiement Vercel
+
+Le projet Vercel sert le portefeuille et l’API sur le même domaine. Configurez `DATABASE_URL` dans l’environnement de production du projet. Appliquez les migrations avec `pnpm --filter @digitwace/api migrate` en utilisant la connexion PostgreSQL directe.
+
+Après avoir lié le projet Vercel avec `vercel link`, préparez et déployez le build depuis la racine du monorepo.
+
+```bash
+stage=$(mktemp -d)
+mkdir "$stage/.vercel"
+cp .vercel/project.json "$stage/.vercel/"
+bash scripts/build-vercel.sh "$stage/.vercel/output"
+(cd "$stage" && vercel deploy --prebuilt --prod)
+```
+
+Vérifiez l’accès de l’API à PostgreSQL sur `/api/health/ready`.
