@@ -1,0 +1,9 @@
+.concord/
+node_modules/
+dist/
+coverage/
+reports/
+.stryker-tmp/
+.env
+.artifacts/
+apps/api/src/generated/
