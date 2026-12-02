@@ -11,6 +11,11 @@ const reports = join(root, api, 'reports', 'docker-mutations');
 const workspaces = join(root, '.artifacts');
 
 const mutations = [
+  [
+    'split-wallet-snapshot', 'DIST-S', `${api}/src/database.ts`,
+    'Prisma.TransactionIsolationLevel.RepeatableRead', 'Prisma.TransactionIsolationLevel.ReadCommitted',
+    /payments: \[/,
+  ],
   ['skip-debit', 'PAY-A', service, 'decrement: amount', 'decrement: 0n', /70000/],
   ['reject-exact-balance', 'PAY-B', service, 'account.balance >= amount', 'account.balance > amount', /422 !== 201/],
   ['ignore-reused-amount', 'PAY-C', service, 'existing.amount !== amount', 'false', /200 !== 409/],
