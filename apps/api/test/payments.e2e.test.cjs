@@ -68,6 +68,25 @@ function totals(balance, succeeded, rejected) {
   return { balance, count: succeeded + rejected, succeeded, rejected };
 }
 
+async function waitForBlockedSessions(pid, expected) {
+  const until = performance.now() + 3500;
+  let blocked = 0;
+  while (performance.now() < until) {
+    const { rows: [state] } = await db.query(`
+      WITH RECURSIVE waiters(pid) AS (
+        SELECT $1::int UNION
+        SELECT a.pid FROM pg_stat_activity a
+        JOIN waiters w ON w.pid = ANY(pg_blocking_pids(a.pid))
+        WHERE a.datname = current_database()
+      ) SELECT count(*)::int - 1 AS blocked FROM waiters
+    `, [pid]);
+    blocked = state.blocked;
+    if (blocked === expected) break;
+    await delay(25);
+  }
+  assert.equal(blocked, expected, 'expected PostgreSQL sessions reached the lock');
+}
+
 async function overlap(user, ...start) {
   const gate = await db.connect();
   const awaited = [];
@@ -81,22 +100,7 @@ async function overlap(user, ...start) {
       response.catch(() => {});
       awaited.push(response);
     }
-    const until = performance.now() + 3500;
-    let blocked = 0;
-    while (performance.now() < until) {
-      const { rows: [state] } = await db.query(`
-        WITH RECURSIVE waiters(pid) AS (
-          SELECT $1::int UNION
-          SELECT a.pid FROM pg_stat_activity a
-          JOIN waiters w ON w.pid = ANY(pg_blocking_pids(a.pid))
-          WHERE a.datname = current_database()
-        ) SELECT count(*)::int - 1 AS blocked FROM waiters
-      `, [root.pid]);
-      blocked = state.blocked;
-      if (blocked === start.length) break;
-      await delay(25);
-    }
-    assert.equal(blocked, start.length, 'both independent database connections reached the account lock');
+    await waitForBlockedSessions(root.pid, start.length);
   } finally {
     try {
       await gate.query('ROLLBACK');
@@ -350,4 +354,191 @@ test('PAY-I PostgreSQL enforces ownership, uniqueness and monetary bounds', asyn
   await assert.rejects(insert(randomUUID(), user.id, 'database-constraint', '1'), { code: '23505' });
   await assert.rejects(insert(randomUUID(), randomUUID(), 'unknown-user', '1'), { code: '23503' });
   assert.deepEqual(await durable(user), totals('8', 1, 0));
+});
+
+test('PAY-D3 resolves concurrent different amounts sharing the same key', async () => {
+  const user = await create('100000');
+  const key = 'competing-intents';
+  const responses = await overlap(user, () => pay(user, '30000', key), () => pay(user, '50000', key));
+  assert.deepEqual(responses.map(result => result.status).sort(), [201, 409]);
+  const winner = responses.find(result => result.status === 201);
+  const conflict = responses.find(result => result.status === 409);
+  assert.equal(winner.body.amount, winner === responses[0] ? '30000' : '50000');
+  assert.equal(conflict.body.error.code, 'IDEMPOTENCY_CONFLICT');
+  const replay = await pay(user, winner.body.amount, key);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, winner.body);
+  assert.deepEqual((await history(user)).body.payments, [winner.body]);
+  assert.deepEqual(await durable(user), totals((100000n - BigInt(winner.body.amount)).toString(), 1, 0));
+});
+
+test('PAY-D4 lets another account commit while a payment waits on a row lock', async () => {
+  const blocked = await create('100000');
+  const independent = await create('100000');
+  const gate = await db.connect();
+  const key = 'account-scoped-work';
+  let pending;
+  let finished = false;
+  try {
+    await gate.query('BEGIN');
+    const { rows: [root] } = await gate.query('SELECT pg_backend_pid() AS pid');
+    await gate.query('SELECT id FROM "User" WHERE id = $1 FOR UPDATE', [blocked.id]);
+    pending = pay(blocked, '30000', key);
+    void pending.then(() => { finished = true; }, () => { finished = true; });
+    await waitForBlockedSessions(root.pid, 1);
+    const message = 'independent account must commit while the first waits';
+    const paid = await pay(independent, '10000', key).catch(error => assert.fail(`${message}: ${error.message}`));
+    assert.equal(paid.status, 201, message);
+    assert.equal(finished, false, message);
+    assert.deepEqual(await durable(independent), totals('90000', 1, 0));
+    assert.deepEqual(await durable(blocked), totals('100000', 0, 0));
+  } finally {
+    try {
+      await gate.query('ROLLBACK');
+    } finally {
+      gate.release();
+    }
+    if (pending) await Promise.allSettled([pending]);
+  }
+  assert.equal((await pending).status, 201);
+  assert.deepEqual(await durable(blocked), totals('70000', 1, 0));
+});
+
+test('PAY-E2 hides both uncommitted writes and rolls both back on commit failure', async () => {
+  const user = await create('100000');
+  const lock = 49217;
+  const gate = await db.connect();
+  let pending;
+  try {
+    await db.query(`
+      CREATE SEQUENCE e2e_commit_seen;
+      CREATE FUNCTION e2e_interrupt_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.amount = 23456 THEN
+          IF (SELECT balance FROM "User" WHERE id = NEW."userId") = 76544
+            AND EXISTS (SELECT FROM "Payment" WHERE reference = NEW.reference AND status = 'SUCCEEDED') THEN
+            PERFORM nextval('e2e_commit_seen');
+          END IF;
+          PERFORM pg_advisory_xact_lock(49217);
+          RAISE EXCEPTION 'synthetic deferred commit failure';
+        END IF;
+        RETURN NULL;
+      END;
+      $$;
+      CREATE CONSTRAINT TRIGGER e2e_interrupt_commit AFTER INSERT ON "Payment"
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION e2e_interrupt_commit();
+    `);
+    await gate.query('BEGIN');
+    await gate.query('SELECT pg_advisory_xact_lock($1::bigint)', [lock]);
+    const { rows: [root] } = await gate.query('SELECT pg_backend_pid() AS pid');
+    pending = pay(user, '23456', 'commit-retry');
+    void pending.catch(() => {});
+    await waitForBlockedSessions(root.pid, 1);
+    const { rows: [marker] } = await db.query('SELECT is_called FROM e2e_commit_seen');
+    assert.equal(marker.is_called, true, 'the deferred trigger saw both tentative writes');
+    assert.equal(await balance(user), '100000');
+    assert.deepEqual((await history(user)).body, { payments: [], nextCursor: null });
+    assert.deepEqual(await durable(user), totals('100000', 0, 0));
+
+    await gate.query('COMMIT');
+    const completed = await pending;
+    assert.equal(completed.status, 500);
+    assert.equal(completed.body.error.code, 'INTERNAL_ERROR');
+    assert.deepEqual(await durable(user), totals('100000', 0, 0), 'failed commit must discard both writes');
+  } finally {
+    try {
+      await gate.query('ROLLBACK');
+      if (pending) await Promise.allSettled([pending]);
+      await db.query(`
+        DROP TRIGGER IF EXISTS e2e_interrupt_commit ON "Payment";
+        DROP FUNCTION IF EXISTS e2e_interrupt_commit();
+        DROP SEQUENCE IF EXISTS e2e_commit_seen;
+      `);
+    } finally {
+      gate.release();
+    }
+  }
+  const retry = await pay(user, '23456', 'commit-retry');
+  assert.equal(retry.status, 201);
+  assert.equal((await pay(user, '23456', 'commit-retry')).body.reference, retry.body.reference);
+  assert.deepEqual(await durable(user), totals('76544', 1, 0));
+});
+
+test('PAY-H2 keeps subsequent pages stable when a newer payment arrives', async () => {
+  const user = await create('100');
+  const before = [];
+  for (const amount of ['1', '2', '3']) {
+    const payment = await pay(user, amount);
+    assert.equal(payment.status, 201);
+    before.push(payment.body.reference);
+    await db.query('UPDATE "Payment" SET "createdAt" = $2 WHERE reference = $1',
+      [payment.body.reference, `2026-01-0${amount}T00:00:00Z`]);
+  }
+  const first = await history(user, '?limit=2');
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body.payments.map(payment => payment.reference), [before[2], before[1]]);
+  const newer = await pay(user, '4');
+  assert.equal(newer.status, 201);
+  await db.query('UPDATE "Payment" SET "createdAt" = $2 WHERE reference = $1',
+    [newer.body.reference, '2026-01-04T00:00:00Z']);
+  const next = await history(user, `?limit=2&cursor=${first.body.nextCursor}`);
+  assert.equal(next.status, 200);
+  assert.deepEqual(next.body.payments.map(payment => payment.reference), [before[0]],
+    'continuation must not repeat an already displayed payment');
+  assert.equal(next.body.nextCursor, null);
+  const refreshed = await history(user, '?limit=2');
+  assert.equal(refreshed.body.payments[0].reference, newer.body.reference);
+  assert.deepEqual(await durable(user), totals('90', 4, 0));
+});
+
+test('PAY-J reconciles a seeded sequence of payments with an independent ledger model', async () => {
+  const accounts = await Promise.all(['180', '95', '0'].map(create));
+  const models = accounts.map(account => ({ remaining: BigInt(account.balance), payments: new Map() }));
+  let seed = 0x1a2b3c4d;
+  function pick(limit) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return (seed >>> 8) % limit;
+  }
+  const observed = new Set();
+  const references = new Set();
+  for (let index = 0; index < 84; index++) {
+    const accountIndex = pick(accounts.length);
+    const model = models[accountIndex];
+    const key = `case-${pick(14)}`;
+    const existing = model.payments.get(key);
+    const amount = existing && pick(2) === 0 ? existing.amount : BigInt(pick(65) + 1).toString();
+    const result = await pay(accounts[accountIndex], amount, key);
+    observed.add(result.status);
+    if (existing) {
+      if (existing.amount !== amount) {
+        assert.equal(result.status, 409, `step ${index}`);
+      } else {
+        assert.equal(result.status, existing.status === 'SUCCEEDED' ? 200 : 422, `step ${index}`);
+        assert.deepEqual(result.body.payment ?? result.body, existing);
+      }
+    } else {
+      const succeeds = BigInt(amount) <= model.remaining;
+      assert.equal(result.status, succeeds ? 201 : 422, `step ${index}`);
+      const payment = succeeds ? result.body : result.body.payment;
+      assert.equal(payment.status, succeeds ? 'SUCCEEDED' : 'REJECTED');
+      assert.equal(payment.amount, amount);
+      assert.equal(payment.userId, accounts[accountIndex].id);
+      assert.equal(references.has(payment.reference), false);
+      references.add(payment.reference);
+      model.payments.set(key, payment);
+      if (succeeds) model.remaining -= BigInt(amount);
+    }
+    assert.equal(await balance(accounts[accountIndex]), model.remaining.toString(), `step ${index}: balance`);
+  }
+
+  assert.deepEqual([...observed].sort(), [200, 201, 409, 422]);
+  for (const [index, account] of accounts.entries()) {
+    const model = models[index];
+    const { rows } = await db.query(`
+      SELECT p."idempotencyKey" AS key, reference, status, amount::text
+      FROM "Payment" p WHERE p."userId" = $1
+    `, [account.id]);
+    assert.deepEqual(new Map(rows.map(({ key, ...payment }) => [key, payment])),
+      new Map([...model.payments].map(([key, { reference, status, amount }]) => [key, { reference, status, amount }])));
+  }
 });
