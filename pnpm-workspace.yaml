@@ -7,6 +7,7 @@ onlyBuiltDependencies:
   - prisma
 
 overrides:
+  '@mapbox/node-pre-gyp>tar': '8.0.5'
   '@prisma/config>effect': '3.22.1'
   '@stryker-mutator/core>minimatch': '11.0.10'
   'test-exclude>minimatch': '11.0.10'
