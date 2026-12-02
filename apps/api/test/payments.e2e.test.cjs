@@ -440,6 +440,44 @@ test('PAY-J reconciles a seeded sequence of payments with an independent ledger 
   }
 });
 
+test('PAY-D5 commits both overlapping debits that exactly cover the balance', async () => {
+  const user = await create('100000');
+  const results = await overlap(user, () => pay(user, '60000'), () => pay(user, '40000'));
+  assert.deepEqual(results.map(result => result.status), [201, 201]);
+  assert.notEqual(results[0].body.reference, results[1].body.reference);
+  assert.deepEqual(await durable(user), totals('0', 2, 0));
+});
+
+test('PAY-D8 persists a single refusal for two overlapping submissions', async () => {
+  const user = await create('0');
+  const results = await overlap(user, () => pay(user, '1', 'refused'), () => pay(user, '1', 'refused'));
+  assert.deepEqual(results.map(result => result.status), [422, 422]);
+  assert.deepEqual(results[0].body, results[1].body);
+  assert.deepEqual(await durable(user), totals('0', 0, 1));
+});
+
+test('PAY-M keeps a payment reference and its contents read-only over HTTP', async () => {
+  const user = await create('10');
+  const { body: payment } = await pay(user, '1');
+  const path = '/v1/payments/' + payment.reference;
+  for (const method of ['PATCH', 'PUT', 'DELETE']) {
+    const response = await request(path, { method, token: user.token });
+    assert.equal(response.status, 404);
+  }
+  assert.deepEqual((await request(path, { token: user.token })).body, payment);
+  assert.deepEqual(await durable(user), totals('9', 1, 0));
+});
+
+test('PAY-N debits the largest supported FCFA amount without losing precision', async () => {
+  const max = '9223372036854775807';
+  const user = await create(max);
+  const payment = await pay(user, max, 'exact-max');
+  assert.equal(payment.status, 201);
+  assert.equal(payment.body.amount, max);
+  assert.deepEqual(await durable(user), totals('0', 1, 0));
+  assert.deepEqual((await pay(user, max, 'exact-max')).body, payment.body);
+});
+
 function initialize(token, initialBalance = '100000') {
   return request('/v1/users', { method: 'POST', token, body: { initialBalance } });
 }

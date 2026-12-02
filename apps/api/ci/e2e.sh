@@ -7,6 +7,7 @@ test_pattern="${1:-}"
 compose=(docker compose --env-file /dev/null --project-name "$project" -f compose.yaml -f compose.test.yaml)
 label="label=com.docker.compose.project=$project"
 coverage_dir=''
+lifecycle_log=''
 
 resources() {
   docker ps -aq --filter "$label"
@@ -23,6 +24,7 @@ cleanup() {
   status=$?
   trap - EXIT
   if (( status != 0 )); then
+    if [[ -n "$lifecycle_log" ]]; then cat "$lifecycle_log" >&2; fi
     "${compose[@]}" ps -a >&2 || true
     "${compose[@]}" logs --no-color --tail 25 api migrate >&2 || true
   fi
@@ -41,12 +43,36 @@ cleanup() {
     echo "Removed isolated E2E resources for $project"
   fi
   if [[ -n "$coverage_dir" ]]; then rm -rf -- "$coverage_dir"; fi
+  if [[ -n "$lifecycle_log" ]]; then rm -f -- "$lifecycle_log"; fi
   exit "$status"
 }
 
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+start_lifecycle() {
+  lifecycle_log="$(mktemp)"
+  "${compose[@]}" run --rm --no-deps -T verify node test/lifecycle.e2e.cjs "$1" > "$lifecycle_log" 2>&1 &
+  lifecycle_pid=$!
+}
+
+wait_for_lifecycle() {
+  for ((attempt=0; attempt<150; attempt++)); do
+    if grep -Fxq -- "$1" "$lifecycle_log"; then return 0; fi
+    if ! kill -0 "$lifecycle_pid" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  echo "Did not observe lifecycle checkpoint: $1" >&2
+  return 1
+}
+
+finish_lifecycle() {
+  wait "$lifecycle_pid"
+  cat "$lifecycle_log"
+  rm -f -- "$lifecycle_log"
+  lifecycle_log=''
+}
 
 echo "E2E project $project"
 fingerprint="$(
@@ -102,6 +128,13 @@ if [[ -z "$test_pattern" ]]; then
   printf '%s' "$fixture" | "${compose[@]}" run --rm --no-deps -T verify node test/restart.e2e.cjs verify
   unset fixture
 
+  start_lifecycle databaseOutage
+  wait_for_lifecycle 'PAY-K3 ready for database outage'
+  "${compose[@]}" stop --timeout 10 database
+  wait_for_lifecycle 'PAY-K3 observed database outage'
+  "${compose[@]}" up -d --no-deps --no-recreate --wait --wait-timeout 20 database
+  finish_lifecycle
+
   mkdir -p reports
   coverage_dir="$(mktemp -d reports/.v8.XXXXXX)"
   "${compose[@]}" stop --timeout 10 api
@@ -114,4 +147,11 @@ if [[ -z "$test_pattern" ]]; then
       --check-coverage --lines 90 --functions 90 --branches 80 --statements 90
   '
 
+  "${compose[@]}" up -d --no-deps --no-recreate --wait --wait-timeout 20 api
+  start_lifecycle interruptPayment
+  wait_for_lifecycle 'PAY-K2 ready for API termination'
+  docker kill --signal KILL "$runtime" >/dev/null
+  test "$(docker inspect --format '{{.State.ExitCode}}' "$runtime")" = 137
+  "${compose[@]}" up -d --no-deps --no-recreate --wait --wait-timeout 20 api
+  finish_lifecycle
 fi
