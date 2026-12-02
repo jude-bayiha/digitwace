@@ -16,12 +16,30 @@ const mutations = [
   ['ignore-reused-amount', 'PAY-C', service, 'existing.amount !== amount', 'false', /200 !== 409/],
   ['remove-account-lock', 'PAY-D1', service, '::uuid FOR UPDATE', '::uuid', /\+\s+500/],
   [
+    'lock-unrelated-accounts', 'PAY-D4', service,
+    '::uuid FOR UPDATE',
+    '::uuid OR id IS NOT NULL FOR UPDATE',
+    /independent account must commit while the first waits/,
+  ],
+  [
     'skip-transaction', 'PAY-E', service,
     'return this.database.$transaction(operation, {\n      isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,\n    });',
     'return operation(this.database);',
     /debit and payment must roll back together/,
   ],
   ['allow-cross-account-detail', 'PAY-F', service, 'where: { userId, reference }', 'where: { reference }', /200 !== 404/],
+  [
+    'use-position-based-pagination', 'PAY-H2', service,
+    `        ...(position && {
+          OR: [
+            { createdAt: { lt: position.createdAt } },
+            { createdAt: position.createdAt, reference: { lt: position.reference } },
+          ],
+        }),
+      },`,
+    '      },\n      skip: position ? limit : 0,',
+    /continuation must not repeat an already displayed payment/,
+  ],
   [
     'allow-negative-balance', 'PAY-I', migration,
     '"balance" BIGINT NOT NULL,\n    CONSTRAINT "User_balance_nonnegative" CHECK ("balance" >= 0)',
