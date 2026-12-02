@@ -568,3 +568,24 @@ test('PAY-F2 a payment without a bearer cannot debit the account or reserve the 
   assert.equal((await pay(owner, '25', key)).status, 201);
   assert.deepEqual(await durable(owner), totals('75', 1, 0));
 });
+
+test('PAY-H3 returns every reference exactly once across a full 100-payment page', async () => {
+  const user = await create('101');
+  const expected = new Set();
+  for (let i = 0; i < 101; i++) {
+    const payment = await pay(user, '1');
+    assert.equal(payment.status, 201);
+    expected.add(payment.body.reference);
+  }
+  assert.equal(expected.size, 101);
+  const first = await history(user, '?limit=100');
+  assert.equal(first.status, 200);
+  assert.equal(first.body.payments.length, 100);
+  assert.equal(first.body.nextCursor, first.body.payments.at(-1).reference);
+  const last = await history(user, `?limit=100&cursor=${first.body.nextCursor}`);
+  assert.equal(last.status, 200);
+  assert.equal(last.body.payments.length, 1);
+  assert.equal(last.body.nextCursor, null);
+  const references = [...first.body.payments, ...last.body.payments].map(payment => payment.reference);
+  assert.deepEqual(new Set(references), expected);
+});
