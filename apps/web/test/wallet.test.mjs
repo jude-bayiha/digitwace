@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ApiError, balanceBreakdown, readSession, saveSession, sendPayment, validateAmount } from '../src/lib/wallet.ts';
+
+test('amount entry preserves exact FCFA values beyond Number precision', () => {
+  assert.equal(validateAmount(' 00030000 '), '30000');
+  assert.equal(validateAmount('9007199254740993'), '9007199254740993');
+  assert.equal(validateAmount('9223372036854775807'), '9223372036854775807');
+  for (const amount of ['', '0', '-1', '3.50', '3e4', '9223372036854775808']) {
+    assert.equal(validateAmount(amount), null);
+  }
+  assert.equal(validateAmount('0', true), '0');
+});
+
+test('the balance breakdown derives the exact debit from the original balance', () => {
+  assert.deepEqual(balanceBreakdown('100000', '70000'), { debited: '30000', availablePercent: 70 });
+  assert.deepEqual(balanceBreakdown('9223372036854775807', '9223372036854775805'), {
+    debited: '2', availablePercent: 99.99,
+  });
+  assert.deepEqual(balanceBreakdown('0', '0'), { debited: '0', availablePercent: null });
+  assert.equal(balanceBreakdown(undefined, '70000'), null);
+  assert.equal(balanceBreakdown('50000', '70000'), null);
+});
+
+test('a durable refusal is returned as a terminal payment result', async t => {
+  const account = { id: '0bbe881f-27d3-4f25-b570-0c2020643ef0', token: 'a'.repeat(43) };
+  const pending = { amount: '30000', key: '5d6cd980-02a3-4544-bd97-eca36dfcf51a' };
+  const payment = { reference: '5dde5fa6-caa2-4314-b098-94b953fa33dd', status: 'REJECTED', amount: pending.amount };
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(options.headers.get('Idempotency-Key'), pending.key);
+    return Response.json({ error: { code: 'INSUFFICIENT_FUNDS' }, payment }, { status: 422 });
+  });
+  assert.deepEqual(await sendPayment(account, pending), payment);
+});
+
+test('a retry after reloading the session sends the original amount and idempotency key', async t => {
+  const storage = new Map();
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/v1/users/0bbe881f-27d3-4f25-b570-0c2020643ef0/payments');
+    assert.equal(options.headers.get('Idempotency-Key'), '5d6cd980-02a3-4544-bd97-eca36dfcf51a');
+    assert.deepEqual(JSON.parse(options.body), { amount: '30000' });
+    return options.headers.has('Authorization') && storage.get('retry')
+      ? Response.json({ reference: 'original', status: 'SUCCEEDED' })
+      : Response.json({}, { status: 503 });
+  });
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+  });
+  t.after(() => {
+    if (previousStorage) Object.defineProperty(globalThis, 'sessionStorage', previousStorage);
+    else delete globalThis.sessionStorage;
+  });
+
+  const account = { id: '0bbe881f-27d3-4f25-b570-0c2020643ef0', token: 'a'.repeat(43) };
+  const pending = { amount: '30000', key: '5d6cd980-02a3-4544-bd97-eca36dfcf51a' };
+  saveSession({ account, pending });
+  await assert.rejects(sendPayment(account, pending), error => error instanceof ApiError && error.status === 503);
+
+  storage.set('retry', true);
+  const restored = readSession();
+  assert.deepEqual(restored, { account, pending });
+  assert.deepEqual(await sendPayment(restored.account, restored.pending), { reference: 'original', status: 'SUCCEEDED' });
+});

@@ -1,0 +1,121 @@
+export type Account = { id: string; token: string; initialBalance?: string };
+export type Payment = {
+  reference: string;
+  userId: string;
+  amount: string;
+  currency: 'XAF';
+  status: 'SUCCEEDED' | 'REJECTED';
+  createdAt: string;
+};
+export type PaymentPage = { payments: Payment[]; nextCursor: string | null };
+export type Wallet = PaymentPage & { balance: string };
+export type PendingPayment = { amount: string; key: string };
+export type WalletSession = { account: Account; pending: PendingPayment | null };
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Payment API returned HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}, account?: Account, acceptedStatus?: number) {
+  const headers = new Headers(options.headers);
+  if (options.body) headers.set('Content-Type', 'application/json');
+  if (account) headers.set('Authorization', `Bearer ${account.token}`);
+  const response = await fetch(`/api/v1${path}`, {
+    ...options,
+    headers,
+    signal: options.signal ?? AbortSignal.timeout(12_000),
+  });
+  if (!response.ok && response.status !== acceptedStatus) throw new ApiError(response.status);
+  return { status: response.status, data: await response.json() as T };
+}
+
+export async function createAccount(initialBalance: string): Promise<Account> {
+  const { data } = await request<Account & { balance: string }>('/users', {
+    method: 'POST', body: JSON.stringify({ initialBalance }),
+  });
+  return { id: data.id, token: data.token, initialBalance: data.balance };
+}
+
+export async function listPayments(account: Account, cursor?: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ limit: '8' });
+  if (cursor) query.set('cursor', cursor);
+  const { data } = await request<PaymentPage>(`/users/${account.id}/payments?${query}`, { signal }, account);
+  return data;
+}
+
+export async function getWallet(account: Account, signal: AbortSignal): Promise<Wallet> {
+  const [balance, history] = await Promise.all([
+    request<{ balance: string }>(`/users/${account.id}/balance`, { signal }, account),
+    listPayments(account, undefined, signal),
+  ]);
+  return { ...history, balance: balance.data.balance };
+}
+
+export async function findPayment(account: Account, reference: string, signal?: AbortSignal) {
+  const { data } = await request<Payment>(`/payments/${encodeURIComponent(reference)}`, { signal }, account);
+  return data;
+}
+
+export async function sendPayment(account: Account, pending: PendingPayment) {
+  const result = await request<Payment | { payment: Payment }>(`/users/${account.id}/payments`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': pending.key },
+    body: JSON.stringify({ amount: pending.amount }),
+  }, account, 422);
+  return 'payment' in result.data ? result.data.payment : result.data;
+}
+
+const integer = new Intl.NumberFormat('fr-FR');
+const date = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
+const uuid = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
+const storageKey = 'digitwace.wallet.v1';
+
+export const formatAmount = (amount: string) => integer.format(BigInt(amount)).replaceAll('\u202f', '\u00a0');
+export const formatDate = (value: string) => date.format(new Date(value));
+export const isReference = (value: string) => uuid.test(value);
+
+export function validateAmount(input: string, allowZero = false) {
+  const trimmed = input.trim();
+  if (!/^\d{1,19}$/.test(trimmed)) return null;
+  const value = BigInt(trimmed);
+  if ((!allowZero && value === 0n) || value > 9_223_372_036_854_775_807n) return null;
+  return value.toString();
+}
+
+export function balanceBreakdown(initial: string | undefined, available: string) {
+  if (!initial || validateAmount(initial, true) !== initial) return null;
+  const total = BigInt(initial);
+  const current = BigInt(available);
+  if (current > total) return null;
+  return {
+    debited: (total - current).toString(),
+    availablePercent: total === 0n ? null : Number(current * 10_000n / total) / 100,
+  };
+}
+
+export function readSession(): WalletSession | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as WalletSession | null;
+    if (!saved || !isReference(saved.account?.id) || !/^[A-Za-z0-9_-]{43}$/.test(saved.account.token)) return null;
+    const pending = saved.pending;
+    return {
+      account: saved.account,
+      pending: pending && validateAmount(pending.amount) === pending.amount && isReference(pending.key) ? pending : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSession(session: WalletSession) {
+  try {
+    sessionStorage.setItem(storageKey, JSON.stringify(session));
+  } catch {
+    // The current tab can still function in memory if browser storage is unavailable.
+  }
+}
