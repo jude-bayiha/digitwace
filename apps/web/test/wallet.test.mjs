@@ -78,7 +78,7 @@ test('account creation reuses the stored credential and balance after a lost res
   const id = '0bbe881f-27d3-4f25-b570-0c2020643ef0';
   const headers = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, '/api/v1/users');
+    assert.equal(url, '/api/v1/users/replayable');
     assert.deepEqual(JSON.parse(options.body), { initialBalance: '500' });
     const bearer = options.headers.get('Authorization');
     assert.match(bearer, /^Bearer [A-Za-z0-9_-]{43}$/);
@@ -121,4 +121,17 @@ test('payment errors explain a conflicting request and preserve a safe fallback 
   fetch.mock.mockImplementation(async () => new Response('Gateway error', { status: 503 }));
   await assert.rejects(sendPayment(account, pending), error =>
     describeError(error, '').includes('temporairement indisponible'));
+});
+
+test('the dashboard loads balance and history from one wallet snapshot', async t => {
+  const { getWallet } = await import('../src/lib/wallet.ts');
+  const account = { id: 'example', token: 'example' };
+  const snapshot = { balance: '75', payments: [], nextCursor: null };
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/v1/users/example/wallet?limit=8');
+    assert.equal(options.headers.get('Authorization'), 'Bearer example');
+    return Response.json(snapshot);
+  });
+  assert.deepEqual(await getWallet(account, new AbortController().signal), snapshot);
+  assert.equal(fetch.mock.callCount(), 1);
 });

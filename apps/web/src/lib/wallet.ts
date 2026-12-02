@@ -91,7 +91,7 @@ export async function createAccount(initialBalance: string): Promise<Account> {
     attempt = { initialBalance, token };
     sessionStorage.setItem(creationKey, JSON.stringify(attempt));
   }
-  const { data } = await request<Account & { balance: string }>('/users', {
+  const { data } = await request<Account & { balance: string }>('/users/replayable', {
     method: 'POST', headers: { Authorization: `Bearer ${attempt.token}` },
     body: JSON.stringify({ initialBalance: attempt.initialBalance }),
   });
@@ -106,11 +106,8 @@ export async function listPayments(account: Account, cursor?: string, signal?: A
 }
 
 export async function getWallet(account: Account, signal: AbortSignal): Promise<Wallet> {
-  const [balance, history] = await Promise.all([
-    request<{ balance: string }>(`/users/${account.id}/balance`, { signal }, account),
-    listPayments(account, undefined, signal),
-  ]);
-  return { ...history, balance: balance.data.balance };
+  const { data } = await request<Wallet>(`/users/${account.id}/wallet?limit=8`, { signal }, account);
+  return data;
 }
 
 export async function findPayment(account: Account, reference: string, signal?: AbortSignal) {
