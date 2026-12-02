@@ -58,6 +58,15 @@ fingerprint="$(
 )"
 echo "Source fingerprint ${fingerprint%% *}"
 "${compose[@]}" build api migrate verify
+if [[ -z "$test_pattern" || "$test_pattern" == *ACC-C* ]]; then
+  "${compose[@]}" up -d --wait --wait-timeout 40 database
+  # Apply the previous release, seed it, then let the normal startup run the upgrade.
+  "${compose[@]}" run --rm --no-deps -T migrate sh -ec '
+    mv prisma/migrations/20261202000100_replayable_account_creation /tmp/
+    pnpm migrate
+  '
+  "${compose[@]}" exec -T database psql -v ON_ERROR_STOP=1 -U digitwace -d digitwace < test/seed-legacy.sql
+fi
 "${compose[@]}" up -d --wait --wait-timeout 60 api
 test_files=(test/payments.e2e.test.cjs)
 if [[ -z "$test_pattern" || "${E2E_EXTENDED:-}" == 1 ]]; then

@@ -2,7 +2,7 @@ import {
   Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { AccountGuard } from './account.guard';
+import { AccountGuard, bearerToken } from './account.guard';
 import type { AccountRequest } from './account.guard';
 import { AccountService } from './account.service';
 import { ApiError } from './errors';
@@ -22,8 +22,22 @@ export class ApiController {
   ) {}
 
   @Post('users')
-  async createUser(@Body() body: unknown, @Res({ passthrough: true }) response: ApiResponse) {
-    const account = await this.accounts.create(initialBalance(singleField(body, 'initialBalance')));
+  async createUser(
+    @Body() body: unknown,
+    @Headers('authorization') authorization: string | undefined,
+    @Res({ passthrough: true }) response: ApiResponse,
+  ) {
+    const balance = initialBalance(singleField(body, 'initialBalance'));
+    let account;
+    if (authorization === undefined) {
+      account = await this.accounts.create(balance);
+    } else {
+      const token = bearerToken(authorization);
+      if (!token) throw new ApiError(400, 'INVALID_CREATION_TOKEN', 'A canonical 32-byte bearer token is required');
+      const result = await this.accounts.createOrReplay(balance, token);
+      if (result.replayed) response.status(200);
+      account = result.account;
+    }
     response.location(`${response.locals.publicPrefix}/v1/users/${account.id}/balance`);
     return account;
   }

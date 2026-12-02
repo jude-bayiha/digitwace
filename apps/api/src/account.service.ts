@@ -16,6 +16,25 @@ export class AccountService {
     return { id: account.id, balance: account.balance.toString(), currency: 'XAF', token };
   }
 
+  async createOrReplay(balance: bigint, token: string) {
+    const tokenHash = this.tokenHash(token);
+    const created = await this.database.user.createMany({
+      data: { balance, creationBalance: balance, tokenHash },
+      skipDuplicates: true,
+    });
+    const account = await this.database.user.findUniqueOrThrow({
+      where: { tokenHash },
+      select: { id: true, creationBalance: true },
+    });
+    if (account.creationBalance !== balance) {
+      throw new ApiError(409, 'ACCOUNT_CREATION_CONFLICT', 'This token cannot initialize an account with this balance');
+    }
+    return {
+      account: { id: account.id, balance: balance.toString(), currency: 'XAF', token },
+      replayed: created.count === 0,
+    };
+  }
+
   identify(token: string) {
     return this.database.user.findUnique({
       where: { tokenHash: this.tokenHash(token) },

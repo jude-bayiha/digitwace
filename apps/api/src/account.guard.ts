@@ -7,6 +7,12 @@ export interface AccountRequest extends Request {
   userId: string;
 }
 
+export function bearerToken(authorization: string | undefined) {
+  const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization ?? '')?.[1];
+  if (token && Buffer.from(token, 'base64url').toString('base64url') === token) return token;
+  return undefined;
+}
+
 @Injectable()
 export class AccountGuard implements CanActivate {
   constructor(private readonly accounts: AccountService) {}
@@ -14,7 +20,7 @@ export class AccountGuard implements CanActivate {
   async canActivate(context: ExecutionContext) {
     const http = context.switchToHttp();
     const request = http.getRequest<AccountRequest>();
-    const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
+    const token = bearerToken(request.headers.authorization);
     const account = token ? await this.accounts.identify(token) : null;
     if (!account) {
       http.getResponse<Response>().setHeader('WWW-Authenticate', 'Bearer');

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { after, test } = require('node:test');
 
 const {
@@ -10,8 +10,10 @@ after(() => db.end());
 test('HEALTH runtime is ready after the deployment migration', async () => {
   assert.deepEqual((await request('/health/live')).body, { status: 'up' });
   assert.equal((await request('/health/ready')).status, 200);
-  const { rows } = await db.query('SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL');
-  assert.deepEqual(rows, [{ migration_name: '20261202000000_initial' }]);
+  const { rows } = await db.query('SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY migration_name');
+  assert.deepEqual(rows.map(row => row.migration_name), [
+    '20261202000000_initial', '20261202000100_replayable_account_creation',
+  ]);
 });
 
 test('PAY-A debits once and exposes the durable payment through both reads', async () => {
@@ -436,4 +438,62 @@ test('PAY-J reconciles a seeded sequence of payments with an independent ledger 
     assert.deepEqual(new Map(rows.map(({ key, ...payment }) => [key, payment])),
       new Map([...model.payments].map(([key, { reference, status, amount }]) => [key, { reference, status, amount }])));
   }
+});
+
+function initialize(token, initialBalance = '100000') {
+  return request('/v1/users', { method: 'POST', token, body: { initialBalance } });
+}
+
+test('ACC-A replays a lost account creation and serializes concurrent initializations', async () => {
+  const token = randomBytes(32).toString('base64url');
+  const first = await fetch(base + '/v1/users', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: '{"initialBalance":"100000"}',
+    signal: AbortSignal.timeout(9000),
+  });
+  assert.equal(first.status, 201);
+  await first.body.cancel();
+  const recovered = await initialize(token);
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.token, token);
+  assert.equal(recovered.headers.get('location'), first.headers.get('location'));
+  assert.equal((await pay(recovered.body, '30000')).status, 201);
+  assert.deepEqual((await initialize(token)).body, recovered.body);
+  assert.equal((await initialize(token, '75000')).status, 409);
+  assert.deepEqual(await durable(recovered.body), totals('70000', 1, 0));
+
+  const other = randomBytes(32).toString('base64url');
+  const results = await Promise.all([initialize(other), initialize(other)]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 201]);
+  assert.deepEqual(results[0].body, results[1].body);
+  const { rows: [row] } = await db.query('SELECT count(*)::int AS count FROM "User" WHERE "tokenHash" = $1',
+    [createHash('sha256').update(other).digest('hex')]);
+  assert.equal(row.count, 1);
+});
+
+test('ACC-B rejects invalid initialization credentials and isolates independent accounts', async () => {
+  for (const invalid of ['', 'short', 'A'.repeat(42) + 'B']) {
+    assert.equal((await initialize(invalid)).status, 400);
+  }
+  const token = randomBytes(32).toString('base64url');
+  const owner = (await initialize(token)).body;
+  const other = (await initialize(randomBytes(32).toString('base64url'))).body;
+  assert.notEqual(owner.id, other.id);
+  const { rows: [row] } = await db.query('SELECT "tokenHash" FROM "User" WHERE id = $1', [owner.id]);
+  assert.equal(row.tokenHash, createHash('sha256').update(token).digest('hex'));
+  assert.equal((await request('/v1/users/' + owner.id + '/balance', { token: other.token })).status, 404);
+  const legacy = await create('100000');
+  assert.equal((await initialize(legacy.token)).status, 409);
+});
+
+test('ACC-C preserves account credentials, balance and payment replay across the schema migration', async () => {
+  const user = { id: '00000000-0000-4000-8000-000000000001', token: 'd'.repeat(42) + 'A' };
+  const reference = '00000000-0000-4000-8000-000000000002';
+  const replay = await pay(user, '2000', 'legacy-payment');
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.reference, reference);
+  assert.deepEqual((await history(user)).body.payments, [replay.body]);
+  assert.equal((await initialize(user.token, '10000')).status, 409);
+  assert.deepEqual(await durable(user), totals('8000', 1, 0));
 });
