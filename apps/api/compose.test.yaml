@@ -1,0 +1,12 @@
+services:
+  api:
+    environment:
+      NODE_V8_COVERAGE: /tmp/digitwace-coverage
+  verify:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+      target: verify
+    environment:
+      API_URL: http://api:3000
+      DATABASE_URL: postgresql://digitwace:digitwace-local@database:5432/digitwace

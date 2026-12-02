@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+project="digitwace-e2e-$(date +%s)-$$-$RANDOM"
+test_pattern="${1:-}"
+compose=(docker compose --env-file /dev/null --project-name "$project" -f compose.yaml -f compose.test.yaml)
+label="label=com.docker.compose.project=$project"
+coverage_dir=''
+
+resources() {
+  docker ps -aq --filter "$label"
+  docker network ls -q --filter "$label"
+  docker volume ls -q --filter "$label"
+}
+
+if [[ -n $(resources) ]]; then
+  echo "Compose project already exists: $project" >&2
+  exit 1
+fi
+
+cleanup() {
+  status=$?
+  trap - EXIT
+  if (( status != 0 )); then
+    "${compose[@]}" ps -a >&2 || true
+    "${compose[@]}" logs --no-color --tail 25 api migrate >&2 || true
+  fi
+
+  while IFS= read -r volume; do
+    if [[ -n "$volume" && "$volume" != "${project}_database-data" ]]; then
+      echo "Unexpected volume in $project: $volume" >&2
+      exit 1
+    fi
+  done < <(docker volume ls -q --filter "$label")
+
+  if ! "${compose[@]}" down --volumes --rmi local --timeout 10 || [[ -n $(resources) ]]; then
+    echo "Cleanup failed for $project" >&2
+    if (( status == 0 )); then status=1; fi
+  else
+    echo "Removed isolated E2E resources for $project"
+  fi
+  if [[ -n "$coverage_dir" ]]; then rm -rf -- "$coverage_dir"; fi
+  exit "$status"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+echo "E2E project $project"
+fingerprint="$(
+  {
+    find src prisma test -type f -not -path 'src/generated/*' -print0 | sort -z | xargs -0 sha256sum
+    sha256sum Dockerfile compose.yaml compose.test.yaml tsconfig.json prisma.config.ts \
+      package.json ../../package.json ../../pnpm-lock.yaml ../../pnpm-workspace.yaml
+  } | sha256sum
+)"
+echo "Source fingerprint ${fingerprint%% *}"
+"${compose[@]}" build api migrate verify
+"${compose[@]}" up -d --wait --wait-timeout 60 api
+for service in api database migrate; do
+  container="$("${compose[@]}" ps -a -q "$service")"
+  docker inspect --format '{{.Name}} {{.Image}}' "$container"
+done
+"${compose[@]}" logs --no-color migrate
+
+test_status=0
+"${compose[@]}" run --rm --no-deps verify node --test \
+  --test-name-pattern="${test_pattern:-.}" test/payments.e2e.test.cjs || test_status=$?
+echo "E2E verify exit status $test_status"
+if (( test_status != 0 )); then exit "$test_status"; fi
+
+if [[ -z "$test_pattern" ]]; then
+  mkdir -p reports
+  coverage_dir="$(mktemp -d reports/.v8.XXXXXX)"
+  "${compose[@]}" stop --timeout 10 api
+  docker cp "$("${compose[@]}" ps -a -q api):/tmp/digitwace-coverage/." "$coverage_dir"
+  tar -C "$coverage_dir" -cf - . | "${compose[@]}" run --rm --no-deps -T verify sh -ec '
+    mkdir /tmp/coverage
+    tar -xf - -C /tmp/coverage
+    exec pnpm exec c8 report --temp-directory /tmp/coverage --reporter text \
+      --include "src/**/*.ts" --exclude "src/generated/**" --exclude-after-remap \
+      --check-coverage --lines 90 --functions 90 --branches 80 --statements 90
+  '
+fi

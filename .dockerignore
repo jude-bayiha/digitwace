@@ -1,0 +1,10 @@
+.git
+.concord
+.artifacts
+**/node_modules
+**/dist
+**/coverage
+**/reports
+**/.stryker-tmp
+**/.env
+**/src/generated
