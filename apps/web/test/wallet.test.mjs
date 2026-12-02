@@ -109,3 +109,16 @@ test('account creation sends no request when the tab cannot store the retry cred
   await assert.rejects(createAccount('500'), /storage unavailable/);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test('payment errors explain a conflicting request and preserve a safe fallback on gateway failure', async t => {
+  const { describeError } = await import('../src/lib/wallet.ts');
+  const account = { id: 'demo', token: 'demo' };
+  const pending = { amount: '50', key: 'test' };
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: { code: 'IDEMPOTENCY_CONFLICT' } }, { status: 409 }));
+  await assert.rejects(sendPayment(account, pending), error =>
+    describeError(error, '').includes('autre montant'));
+  fetch.mock.mockImplementation(async () => new Response('Gateway error', { status: 503 }));
+  await assert.rejects(sendPayment(account, pending), error =>
+    describeError(error, '').includes('temporairement indisponible'));
+});

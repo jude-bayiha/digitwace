@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { ApiError, createAccount, finishAccountCreation, readPendingCreation, findPayment, formatAmount, formatDate, isReference, validateAmount } from '@/lib/wallet';
+import { ApiError, describeError, createAccount, finishAccountCreation, readPendingCreation, findPayment, formatAmount, formatDate, isReference, validateAmount } from '@/lib/wallet';
 import type { Account, Payment, PendingPayment } from '@/lib/wallet';
 
 export function Money({ amount }: { amount: string }) {
@@ -80,11 +80,12 @@ export function AccountForm({ onCreated, onBusy }: {
       const account = await createAccount(value);
       onCreated(account);
       finishAccountCreation();
-    } catch {
+    } catch (cause) {
+      if (cause instanceof ApiError && [400, 409].includes(cause.status)) finishAccountCreation();
       const attempt = readPendingCreation();
       setPending(attempt);
-      setError(attempt ? 'Réponse indisponible. Réessayez avec le même solde pour retrouver votre compte.'
-        : 'Impossible de préparer la création. Vérifiez que le stockage de cet onglet est disponible.');
+      setError(describeError(cause, attempt ? 'Réponse indisponible. Réessayez avec le même solde pour retrouver votre compte.'
+        : 'Impossible de préparer la création. Vérifiez que le stockage de cet onglet est disponible.'));
     } finally {
       lock.current = false;
       onBusy?.(false);
@@ -229,7 +230,7 @@ function PaymentResult({ account, reference }: { account: Account; reference: st
         if (!controller.signal.aborted) setResult({
           error: error instanceof ApiError && error.status === 404
             ? 'Aucun paiement trouvé pour cette référence.'
-            : 'Impossible de récupérer le paiement.',
+            : describeError(error, 'Impossible de récupérer le paiement. Rouvrez son détail pour réessayer.'),
         });
       },
     );

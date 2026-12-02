@@ -15,10 +15,37 @@ export type WalletSession = { account: Account; pending: PendingPayment | null }
 export class ApiError extends Error {
   readonly status: number;
 
-  constructor(status: number) {
+  readonly code?: string;
+
+  constructor(status: number, code?: string) {
     super(`Payment API returned HTTP ${status}`);
     this.status = status;
+    this.code = code;
   }
+}
+
+const errors = new Map<string, string>([
+  ['INVALID_AMOUNT', 'Le montant dépasse les limites autorisées ou son format est incorrect.'],
+  ['INVALID_CREATION_TOKEN', 'Le jeton de création est invalide. Recommencez la création.'],
+  ['ACCOUNT_CREATION_CONFLICT', 'Ce jeton a déjà servi à créer un compte avec un autre solde initial.'],
+  ['IDEMPOTENCY_CONFLICT', 'Cette demande a déjà été utilisée pour un autre montant. Consultez votre historique.'],
+  ['INVALID_IDEMPOTENCY_KEY', 'La clé de paiement est invalide. Saisissez une nouvelle demande.'],
+  ['USER_NOT_FOUND', 'Ce compte est introuvable ou inaccessible.'],
+  ['INVALID_BODY', 'Le format de la demande est incorrect.'],
+  ['INVALID_LIMIT', 'Le nombre de paiements demandé est invalide.'],
+]);
+
+export function describeError(error: unknown, fallback: string) {
+  if (error instanceof ApiError) {
+    const message = errors.get(error.code ?? '');
+    if (message) return message;
+    if (error.status === 401) return 'Le jeton de ce compte est invalide. Créez un nouveau compte pour continuer.';
+    if (error.status === 429) return 'Trop de demandes. Patientez avant de réessayer.';
+    if (error.status >= 500) return 'Le service est temporairement indisponible. Réessayez.';
+  }
+  if (error instanceof Error && error.name === 'TimeoutError') return 'Le délai de réponse est dépassé. Réessayez.';
+  if (error instanceof TypeError) return 'Connexion interrompue. Vérifiez votre connexion et réessayez.';
+  return fallback;
 }
 
 async function request<T>(path: string, options: RequestInit = {}, account?: Account, acceptedStatus?: number) {
@@ -30,7 +57,10 @@ async function request<T>(path: string, options: RequestInit = {}, account?: Acc
     headers,
     signal: options.signal ?? AbortSignal.timeout(12_000),
   });
-  if (!response.ok && response.status !== acceptedStatus) throw new ApiError(response.status);
+  if (!response.ok && response.status !== acceptedStatus) {
+    const body = await response.json().catch(() => null);
+    throw new ApiError(response.status, body?.error?.code);
+  }
   return { status: response.status, data: await response.json() as T };
 }
 

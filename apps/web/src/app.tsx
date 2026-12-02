@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { ApiError, balanceBreakdown, formatDate, getWallet, listPayments, readSession, saveSession, sendPayment } from '@/lib/wallet';
+import { ApiError, describeError, balanceBreakdown, formatDate, getWallet, listPayments, readSession, saveSession, sendPayment } from '@/lib/wallet';
 import type { Account, Payment, Wallet as WalletData, WalletSession } from '@/lib/wallet';
 
 export default function App() {
@@ -71,9 +71,7 @@ function WalletScreen({ session, updateSession }: {
       (error: unknown) => {
         if (controller.signal.aborted) return;
         setDashboard(null);
-        setLoadError(error instanceof ApiError && error.status === 401
-          ? 'Ce compte est indisponible. Vous pouvez créer un nouveau compte.'
-          : 'Le solde et les paiements sont indisponibles. Réessayez.');
+        setLoadError(describeError(error, 'Le solde et les paiements sont indisponibles. Réessayez.'));
       },
     );
     return () => controller.abort();
@@ -110,13 +108,11 @@ function WalletScreen({ session, updateSession }: {
       updateSession({ account, pending: null });
       reload();
     } catch (error) {
-      if (error instanceof ApiError && (error.status === 400 || error.status === 401 || error.status === 409)) {
+      if (error instanceof ApiError && [400, 401, 404, 409, 413, 415].includes(error.status)) {
         updateSession({ account, pending: null });
-        setPaymentError(error.status === 401
-          ? 'Ce compte est indisponible. Créez un nouveau compte pour continuer.'
-          : 'La demande a été rejetée. Vérifiez le montant avant de réessayer.');
+        setPaymentError(describeError(error, 'La demande a été rejetée. Vérifiez le montant avant de réessayer.'));
       } else {
-        setPaymentError('Le résultat du paiement est inconnu. Réessayez pour vérifier la même demande.');
+        setPaymentError(describeError(error, 'Réponse indisponible.') + ' Le résultat du paiement est inconnu. Réessayez pour vérifier la même demande.');
       }
     } finally {
       paymentLock.current = false;
@@ -135,8 +131,8 @@ function WalletScreen({ session, updateSession }: {
       setDashboard(previous => previous?.nextCursor === cursor
         ? { ...previous, payments: [...previous.payments, ...page.payments], nextCursor: page.nextCursor }
         : previous);
-    } catch {
-      setPageError('Impossible de charger les paiements suivants. Réessayez.');
+    } catch (error) {
+      setPageError(describeError(error, 'Impossible de charger les paiements suivants. Actualisez le portefeuille.'));
     } finally {
       pageLock.current = false;
       setPaging(false);
