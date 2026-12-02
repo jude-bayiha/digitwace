@@ -556,3 +556,15 @@ test('ACC-C preserves account credentials, balance and payment replay across the
   assert.equal((await initialize(user.token, '10000')).status, 409);
   assert.deepEqual(await durable(user), totals('8000', 1, 0));
 });
+
+test('PAY-F2 a payment without a bearer cannot debit the account or reserve the key', async () => {
+  const owner = await create('100');
+  const key = randomUUID();
+  const response = await request(paymentsPath(owner), { method: 'POST', key, body: { amount: '25' } });
+  assert.equal(response.status, 401);
+  assert.equal(response.body.error.code, 'UNAUTHORIZED');
+  assert.equal(response.headers.get('www-authenticate'), 'Bearer');
+  assert.deepEqual(await durable(owner), totals('100', 0, 0));
+  assert.equal((await pay(owner, '25', key)).status, 201);
+  assert.deepEqual(await durable(owner), totals('75', 1, 0));
+});
