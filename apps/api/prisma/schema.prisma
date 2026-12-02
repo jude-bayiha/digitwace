@@ -1,0 +1,35 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "cjs"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum PaymentStatus {
+  SUCCEEDED
+  REJECTED
+}
+
+model User {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique @db.Char(64)
+  balance   BigInt
+  payments  Payment[]
+}
+
+model Payment {
+  reference      String        @id @default(uuid()) @db.Uuid
+  userId         String        @db.Uuid
+  user           User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  idempotencyKey String        @db.VarChar(128)
+  amount         BigInt
+  status         PaymentStatus
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt(sort: Desc), reference(sort: Desc)])
+}
