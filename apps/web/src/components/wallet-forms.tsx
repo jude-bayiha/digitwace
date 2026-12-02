@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { ApiError, createAccount, findPayment, formatAmount, formatDate, isReference, validateAmount } from '@/lib/wallet';
+import { ApiError, createAccount, finishAccountCreation, readPendingCreation, findPayment, formatAmount, formatDate, isReference, validateAmount } from '@/lib/wallet';
 import type { Account, Payment, PendingPayment } from '@/lib/wallet';
 
 export function Money({ amount }: { amount: string }) {
@@ -57,7 +57,8 @@ export function AccountForm({ onCreated, onBusy }: {
   onCreated: (account: Account) => void;
   onBusy?: (busy: boolean) => void;
 }) {
-  const [amount, setAmount] = useState('100000');
+  const [pending, setPending] = useState(readPendingCreation);
+  const [amount, setAmount] = useState(pending?.initialBalance ?? '100000');
   const [fieldError, setFieldError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -76,9 +77,14 @@ export function AccountForm({ onCreated, onBusy }: {
     setBusy(true);
     onBusy?.(true);
     try {
-      onCreated(await createAccount(value));
+      const account = await createAccount(value);
+      onCreated(account);
+      finishAccountCreation();
     } catch {
-      setError('Impossible de créer le compte. Vérifiez la connexion et réessayez.');
+      const attempt = readPendingCreation();
+      setPending(attempt);
+      setError(attempt ? 'Réponse indisponible. Réessayez avec le même solde pour retrouver votre compte.'
+        : 'Impossible de préparer la création. Vérifiez que le stockage de cet onglet est disponible.');
     } finally {
       lock.current = false;
       onBusy?.(false);
@@ -91,13 +97,13 @@ export function AccountForm({ onCreated, onBusy }: {
       <FieldGroup className="wallet-fields">
         <Field data-invalid={Boolean(fieldError)}>
           <FieldLabel htmlFor="initial-balance">Solde initial</FieldLabel>
-          <AmountInput id="initial-balance" amount={amount} error={fieldError} disabled={busy}
+          <AmountInput id="initial-balance" amount={amount} error={fieldError} disabled={busy || Boolean(pending)}
             onChange={value => { setAmount(value); setFieldError(''); }} />
         </Field>
         {error && <Alert variant="destructive" role="alert"><CircleAlert /><AlertDescription>{error}</AlertDescription></Alert>}
         <Button type="submit" className="wallet-submit" disabled={busy}>
           {busy ? <LoaderCircle className="animate-spin" data-icon="inline-start" /> : <ArrowRight data-icon="inline-end" />}
-          {busy ? 'Création en cours…' : 'Créer un compte'}
+          {busy ? 'Création en cours…' : pending ? 'Reprendre la création' : 'Créer un compte'}
         </Button>
       </FieldGroup>
     </form>

@@ -2,6 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ApiError, balanceBreakdown, readSession, saveSession, sendPayment, validateAmount } from '../src/lib/wallet.ts';
 
+function installStorage(t, storage) {
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: {
+      getItem: key => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+  });
+  t.after(() => {
+    if (previousStorage) Object.defineProperty(globalThis, 'sessionStorage', previousStorage);
+    else delete globalThis.sessionStorage;
+  });
+}
+
 test('amount entry preserves exact FCFA values beyond Number precision', () => {
   assert.equal(validateAmount(' 00030000 '), '30000');
   assert.equal(validateAmount('9007199254740993'), '9007199254740993');
@@ -35,6 +51,7 @@ test('a durable refusal is returned as a terminal payment result', async t => {
 
 test('a retry after reloading the session sends the original amount and idempotency key', async t => {
   const storage = new Map();
+  installStorage(t, storage);
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, '/api/v1/users/0bbe881f-27d3-4f25-b570-0c2020643ef0/payments');
     assert.equal(options.headers.get('Idempotency-Key'), '5d6cd980-02a3-4544-bd97-eca36dfcf51a');
@@ -42,15 +59,6 @@ test('a retry after reloading the session sends the original amount and idempote
     return options.headers.has('Authorization') && storage.get('retry')
       ? Response.json({ reference: 'original', status: 'SUCCEEDED' })
       : Response.json({}, { status: 503 });
-  });
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
-  Object.defineProperty(globalThis, 'sessionStorage', {
-    configurable: true,
-    value: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-  });
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'sessionStorage', previousStorage);
-    else delete globalThis.sessionStorage;
   });
 
   const account = { id: '0bbe881f-27d3-4f25-b570-0c2020643ef0', token: 'a'.repeat(43) };
@@ -62,4 +70,42 @@ test('a retry after reloading the session sends the original amount and idempote
   const restored = readSession();
   assert.deepEqual(restored, { account, pending });
   assert.deepEqual(await sendPayment(restored.account, restored.pending), { reference: 'original', status: 'SUCCEEDED' });
+});
+
+test('account creation reuses the stored credential and balance after a lost response', async t => {
+  const storage = new Map();
+  installStorage(t, storage);
+  const id = '0bbe881f-27d3-4f25-b570-0c2020643ef0';
+  const headers = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/v1/users');
+    assert.deepEqual(JSON.parse(options.body), { initialBalance: '500' });
+    const bearer = options.headers.get('Authorization');
+    assert.match(bearer, /^Bearer [A-Za-z0-9_-]{43}$/);
+    headers.push(bearer);
+    if (headers.length === 1) throw new TypeError('connection lost');
+    return Response.json({ id, token: bearer.slice(7), balance: '500' });
+  });
+
+  const wallet = await import('../src/lib/wallet.ts');
+  await assert.rejects(wallet.createAccount('500'), /connection lost/);
+  const reloaded = await import('../src/lib/wallet.ts?reload');
+  assert.equal(reloaded.readPendingCreation()?.initialBalance, '500');
+  const account = await reloaded.createAccount('999');
+  assert.equal(headers[1], headers[0]);
+  assert.equal(account.token, headers[0].slice(7));
+  reloaded.finishAccountCreation();
+  assert.equal(reloaded.readPendingCreation(), null);
+  await reloaded.createAccount('500');
+  assert.notEqual(headers[2], headers[0]);
+});
+
+test('account creation sends no request when the tab cannot store the retry credential', async t => {
+  const storage = new Map();
+  installStorage(t, storage);
+  t.mock.method(storage, 'set', () => { throw new Error('storage unavailable'); });
+  const fetch = t.mock.method(globalThis, 'fetch');
+  const { createAccount } = await import('../src/lib/wallet.ts');
+  await assert.rejects(createAccount('500'), /storage unavailable/);
+  assert.equal(fetch.mock.callCount(), 0);
 });

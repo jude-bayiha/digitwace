@@ -34,9 +34,36 @@ async function request<T>(path: string, options: RequestInit = {}, account?: Acc
   return { status: response.status, data: await response.json() as T };
 }
 
+const creationKey = 'digitwace.account-creation.v1';
+type PendingCreation = { initialBalance: string; token: string };
+
+export function readPendingCreation(): PendingCreation | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(creationKey) ?? 'null');
+    return saved && typeof saved.initialBalance === 'string'
+      && validateAmount(saved.initialBalance, true) === saved.initialBalance
+      && typeof saved.token === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(saved.token)
+      ? { initialBalance: saved.initialBalance, token: saved.token } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function finishAccountCreation() {
+  sessionStorage.removeItem(creationKey);
+}
+
 export async function createAccount(initialBalance: string): Promise<Account> {
+  let attempt = readPendingCreation();
+  if (!attempt) {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const token = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    attempt = { initialBalance, token };
+    sessionStorage.setItem(creationKey, JSON.stringify(attempt));
+  }
   const { data } = await request<Account & { balance: string }>('/users', {
-    method: 'POST', body: JSON.stringify({ initialBalance }),
+    method: 'POST', headers: { Authorization: `Bearer ${attempt.token}` },
+    body: JSON.stringify({ initialBalance: attempt.initialBalance }),
   });
   return { id: data.id, token: data.token, initialBalance: data.balance };
 }
