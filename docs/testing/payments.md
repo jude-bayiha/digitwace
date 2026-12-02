@@ -28,6 +28,26 @@ Une demande est identifiée par le couple utilisateur et `Idempotency-Key`. Un r
 | PAY-J | P0 | 84 opérations déterministes sur trois comptes, avec succès, refus, rejeux et conflits | Le solde après chaque opération correspond au modèle. Toutes les références sont uniques et les écritures finales en base correspondent au modèle. |
 | PAY-K | P0 | Un paiement est validé avant le redémarrage du processus API, avec PostgreSQL conservé | Le rejeu retourne 200 et la référence d’origine. Le détail, le solde et l’unique écriture restent cohérents. |
 
+### Régressions de déploiement et de reprise
+
+| ID | Priorité | Condition et preuve attendue |
+| --- | --- | --- |
+| PAY-L | P1 | Via la passerelle, suivre le `Location` de la création, du débit, du rejeu et du refus. Solde et détail répondent sous `/api` avec le jeton du propriétaire. Le conteneur NestJS direct garde ses chemins habituels. |
+| PAY-C3 | P0 | Perdre la confirmation PostgreSQL d'un `COMMIT` déjà exécuté. Le débit et la référence sont présents avant le rejeu. La même clé retrouve exactement cette opération. |
+| PAY-D5 | P1 | Bloquer deux paiements de 60 000 et 40 000 FCFA sur un solde de 100 000 FCFA. Les deux valident et le solde durable vaut zéro. |
+| PAY-D6 | P0 | Soumettre le même paiement à deux processus API partageant PostgreSQL. Observer les deux sessions en attente. Une seule référence, un seul débit. |
+| PAY-D7 | P1 | Occuper le pool de l'instance avec des paiements en attente. Vérifier la réponse bornée de la sonde, la progression de l'autre instance, puis le retour à la normale et le rapprochement de tous les rejeux. |
+| PAY-D8 | P1 | Un compte vide reçoit deux demandes simultanées pour la même clé. Les deux réponses `422` décrivent une seule opération durable et aucun débit. |
+| PAY-K2 | P0 | Arrêter de force l'API alors que les deux écritures du paiement sont tentatives. Vérifier leur annulation en PostgreSQL, puis un seul débit après reprise avec la même clé. |
+| PAY-K3 | P1 | Arrêter et redémarrer PostgreSQL en conservant le volume. La disponibilité répond `503` pendant l'arrêt, le processus reste vivant et le rejeu retrouve l'état durable après reprise. |
+| PAY-M | P1 | Tenter de modifier ou supprimer un paiement par HTTP. Le détail, sa référence, le solde et l'écriture restent intacts. |
+| PAY-N | P1 | Payer le montant maximal pris en charge avec ce même solde initial. Le montant reste exact, le solde vaut zéro et le rejeu retrouve la même référence. |
+| ACC-A | P1 | Perdre la réponse de création, rejouer avec le même jeton généré par le client et le même solde initial. Deux créations mises en attente sur le même index PostgreSQL donnent une seule ligne. Un autre montant donne `409`, sans réinitialiser le solde. |
+| ACC-B | P0 | Rejeter les jetons de création invalides sans écrire de compte et vérifier que seule l'empreinte est conservée. Un jeton distinct crée un compte isolé et ne peut consulter le premier. |
+| ACC-C | P1 | Appliquer la migration initiale sur un volume vide, y écrire un compte et un paiement, puis déployer la migration suivante. Le jeton, la référence et le solde d'origine restent utilisables et un rejeu ne débite rien. |
+
+Ces scénarios utilisent une pile Docker neuve et des comptes fictifs. Le proxy de test coupe uniquement une confirmation PostgreSQL dans cette pile. Relancer la suite en cas de changement du routage ou du pool, des transactions, du schéma ou de l'authentification. Les tests de saturation vérifient un rétablissement au volume exercé. Un objectif chiffré de débit ou de latence reste à définir pour une mise en service réelle.
+
 ## Applicabilité des risques
 
 | Famille | Décision et preuve prévue |
@@ -97,3 +117,23 @@ Projet Docker `digitwace-e2e-1796237290-1770634-26595`, empreinte source `69e644
 | API | `39ee4de13eba53f875211fc838414b898bc676bd4230606902c364342680c9fb` |
 | PostgreSQL | `aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139` |
 | Migration | `d6b8c0899b0c39c68c2f7227e0c80fb52da2ec9a96b158ca228f57aa0812f5ae` |
+
+### Régressions Vercel et reprise transactionnelle
+
+Avant correction, `E2E_EXTENDED=1 bash apps/api/ci/e2e.sh '^PAY-L '` a retrouvé le `Location` sans `/api`. `bash apps/api/ci/e2e.sh '^ACC-'` a observé un nouveau `201` au rejeu du compte et l'acceptation d'un jeton de création invalide. Les mêmes vérifications sont ensuite passées dans la suite complète.
+
+La suite `pnpm test:e2e` a validé 28 tests HTTP et trois vérifications avec arrêt ou redémarrage du processus API ou de PostgreSQL. Elle a observé la coupure après `COMMIT` avant de vérifier en SQL le paiement déjà enregistré. Le test de saturation a observé dix sessions en attente sur le verrou et vérifié la progression de la seconde instance pendant le `503` de la première. La couverture de l'API atteint 99,57 % des lignes et 96,09 % des branches. Les conteneurs, le réseau et le volume ont été supprimés.
+
+`pnpm verify` a terminé avec le code 0. Stryker a détecté ses 70 mutations de validation. Les tests Docker ont détecté les 13 mutations ciblées, dont la perte du préfixe public, l'acceptation d'un jeton de création hors format canonique et l'acceptation d'un solde initial différent au rejeu. L'audit des dépendances n'a signalé aucune vulnérabilité connue.
+
+Après la migration PostgreSQL et la promotion du déploiement Vercel, un parcours HTTP sur le domaine public a validé la disponibilité, la lecture des `Location` pour un compte, un paiement, un rejeu et un refus, la pagination, le refus d'accès à un autre compte et le solde final de 70 000 FCFA. Le rejeu de création a conservé l'identifiant et le même jeton. Un autre solde initial a été refusé avec `409`.
+
+Projet Docker `digitwace-e2e-1796242042-1896528-26929`, empreinte source `ac316aeb584c4b64c8cee2275a9a3d4bc2d0153832741238b967703f96f31a0b`.
+
+| Image utilisée | Identifiant SHA-256 |
+| --- | --- |
+| API | `8dc6a07cc275c2e5f4384e59fa770db57d512ed6f4a6e62f924c8505c0792103` |
+| PostgreSQL | `aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139` |
+| Migration | `5583d9b4153017eabe7fbf9c8c3e4f14c860f00ef3c80860a59346b86324b4b1` |
+| Passerelle | `f088815dd220d2d602cc2f861c4a4e729e30c36d6e1b577261be5100e5274cc3` |
+| Proxy PostgreSQL de test | `24c5bce34024d0bfcb969f153d1b538f7c44d2004ca4bfe00ec7a8ec8b044f1c` |
