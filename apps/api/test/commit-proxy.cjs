@@ -3,11 +3,13 @@ const { connect, createServer } = require('node:net');
 
 // PostgreSQL plaintext server frames in the disposable Compose network only.
 // Hold complete frames so an acknowledgment split across packets is dropped as well.
+const insert = Buffer.from('INSERT 0 1\0');
 const commit = Buffer.from('COMMIT\0');
 let state = 'idle';
 
 createServer(client => {
   const upstream = connect(5432, 'database');
+  let inserted = false;
   let buffered = Buffer.alloc(0);
   const close = () => {
     upstream.destroy();
@@ -23,9 +25,14 @@ createServer(client => {
       if (buffered.length < size) return;
       const frame = buffered.subarray(0, size);
       buffered = buffered.subarray(size);
-      if (state === 'armed' && frame[0] === 67 && frame.subarray(5).equals(commit)) {
-        state = 'dropped';
-        return close();
+      if (frame[0] === 67) {
+        const tag = frame.subarray(5);
+        if (tag.equals(insert)) inserted = true;
+        if (state === 'armed' && inserted && tag.equals(commit)) {
+          state = 'dropped';
+          return close();
+        }
+        if (tag.equals(commit) || tag.equals(Buffer.from('ROLLBACK\0'))) inserted = false;
       }
       client.write(frame);
     }

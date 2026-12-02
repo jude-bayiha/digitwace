@@ -13,7 +13,7 @@ export class HealthController {
   @Get('ready')
   async ready() {
     try {
-      await this.database.$queryRaw`SELECT 1`;
+      await this.database.requireWriter();
       return { status: 'ready' };
     } catch {
       throw new ServiceUnavailableException();
