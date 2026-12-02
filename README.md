@@ -93,6 +93,8 @@ Avec le même jeton et le même solde initial, l’API répond `200` avec l’id
 | `GET /v1/payments/{reference}` | Renvoie le paiement et son état. |
 | `GET /v1/users/{id}/payments` | Renvoie `payments` et `nextCursor`. Envoyer `?limit=25&cursor=<nextCursor>` pour la suite. Limite de 1 à 100, avec 25 par défaut. |
 
+Le portefeuille utilise `POST /v1/users/replayable` avec un Bearer obligatoire. Une ancienne API qui ignore cette route retourne `404` et le client conserve le jeton pour le prochain essai. `GET /v1/users/{id}/wallet?limit=8` renvoie le solde et la première page de paiements depuis le même instantané PostgreSQL.
+
 Un paiement contient `reference`, `userId`, `amount`, `currency`, `status` et `createdAt` au format ISO 8601 UTC.
 
 Le jeton Bearer est généré par le serveur ou fourni lors d’une création rejouable. Il est requis pour consulter un compte ou ses paiements et pour effectuer un paiement. Une demande protégée sans jeton valide reçoit `401`. Les ressources d’un autre utilisateur sont invisibles et reçoivent `404`. La base conserve uniquement l’empreinte du jeton.
@@ -105,13 +107,14 @@ Les montants sont des chaînes décimales entières de 1 à 19 chiffres, sans si
 pnpm test           # Validation et précision
 pnpm test:web       # Précision des montants, refus métier et conservation de la clé de rejeu
 pnpm test:e2e       # HTTP, PostgreSQL, reprise après panne et passerelle dans Docker
+pnpm test:ha        # Réplication PostgreSQL, bascule et coexistence de deux versions réelles
 pnpm test:mutation  # Stryker et mutations ciblées sur l’API et le schéma
 pnpm verify        # Lint, compilation, types, tests, mutations et audit des dépendances
 ```
 
 Les tests Docker créent et suppriment leurs propres conteneurs, réseau et volume. Ils utilisent des comptes synthétiques et couvrent entre autres les pertes de réponse, les paiements simultanés sur deux instances, la saturation du pool, l’arrêt de l’API pendant un paiement et l’indisponibilité de PostgreSQL. Un test soumet un paiement sans jeton et vérifie en base que le solde et l’historique restent intacts. Un autre crée 101 paiements et retrouve chaque référence une seule fois sur une première page de 100 paiements puis une dernière page contenant le paiement restant. Les rapports de mutation sont générés dans `apps/api/reports/`.
 
-La dernière campagne a validé 30 tests HTTP, trois scénarios d’arrêt et de redémarrage, 5 tests unitaires API et 7 tests frontend. Elle a détecté 83 mutations, dont 70 avec Stryker et 13 avec Docker.
+La dernière campagne a validé 31 tests HTTP, trois scénarios d’arrêt et de redémarrage, 5 tests unitaires API et 8 tests frontend. Elle a détecté 84 mutations, dont 70 avec Stryker et 14 avec Docker.
 
 Voir les [choix techniques](docs/architecture.md) et la [matrice des scénarios et des preuves](docs/testing/payments.md).
 

@@ -145,3 +145,45 @@ Projet Docker `digitwace-e2e-1796242042-1896528-26929`, empreinte source `ac316a
 Le test frontend a d’abord échoué sur l’absence du Bearer dans la requête de création. Après correction, il retrouve le même jeton et le même solde après rechargement. Un parcours Chromium sur le frontend compilé a interrompu la première réponse HTTP simulée, rechargé l’onglet et utilisé **Reprendre la création**. Le champ conservait le solde en lecture seule et la deuxième requête a permis d’ouvrir le portefeuille. ACC-A vérifie séparément l’unicité du compte en PostgreSQL.
 
 PAY-F2 et PAY-H3 ont réussi dans les 30 tests HTTP de la suite Docker, projet `digitwace-e2e-1796243439-1932501-21192`. La suite a appliqué les migrations sur un volume neuf puis supprimé ses ressources. Image API `sha256:11b9d87e2e37797793ea4fc288d8b4e13c4c4013578e18adb1decc82465e3cfd`, image PostgreSQL `sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139`.
+
+## Inventaire distribué du portefeuille
+
+Le contrat porte sur un seul primaire PostgreSQL autorisé à écrire pour un compte. Plusieurs processus API, versions de l’application et connexions indépendantes peuvent le joindre. Une clé identifie une intention de paiement pour un seul compte. Les preuves HTTP utilisent des données synthétiques.
+
+| Incident ou frontière | Garantie, mécanisme et scénario |
+| --- | --- |
+| Deux processus débitent le même compte ou rejouent une clé simultanément | Verrou de ligne, transaction, contrainte unique. PAY-D1 à D8 vérifient les soldes, les références, les refus et l’isolation entre comptes. |
+| Le réseau coupe la réponse de paiement ou de création | Rejouer la clé, le montant ou le jeton initial. PAY-C3 coupe la confirmation après le commit. ACC-A et le test web vérifient la reprise de création. Une nouvelle clé représente une nouvelle intention. |
+| Arrêt de l’API, panne SQL, transaction incomplète | PAY-E/E2/K/K2/K3 vérifient le rollback, le redémarrage et la réconciliation du paiement. |
+| Déploiement progressif ou retour à une ancienne API | DIST-MIX utilise l’image construite au commit historique `5330f6b` et une API actuelle sur le même schéma. L’ancienne version refuse la route de création rejouable. La nouvelle renvoie le même compte au rejeu. Un paiement effectué sur l’ancienne version se relit par rejeu sur la nouvelle. ACC-C couvre la migration additive. |
+| Tableau de bord lu pendant un débit | DIST-S fait attendre la lecture de l’historique sur un verrou SQL, puis valide une modification. Le premier résultat conserve le solde et l’historique du même instant. La lecture suivante voit les deux changements. |
+| Lecture sur un serveur en récupération | DIST-STALE envoie des requêtes à une API reliée au secondaire pendant une pause de réplication. Le processus est vivant, la disponibilité et les lectures protégées répondent `503`. Les vérifications du rôle et les lectures utilisent la même transaction. |
+| Réplication interrompue en cours de paiement | DIST-SYNC suspend l’application du journal sur le secondaire, observe une session réellement bloquée sur `SyncRep`, puis rétablit la réplication. La requête reçoit sa confirmation après la reprise. Un client qui expire doit conserver la clé. |
+| Perte du primaire après confirmation | DIST-FAILOVER arrête brutalement l’ancien primaire, vérifie son arrêt, promeut le secondaire synchrone et rejoue le paiement. Vérifications du solde, du détail, de la référence et du nombre de paiements sur le nouveau primaire. |
+| Retour en service avec un seul exemplaire des données | DIST-DEGRADED lance les requêtes sur le primaire promu avec `REQUIRE_SYNC_REPLICA=true`. Il refuse le trafic métier en l’absence de secondaire synchrone. La suite crée un nouveau secondaire à partir du primaire promu avant de vérifier la reprise. |
+| Partition et deux écrivains potentiels | Le test déconnecte le primaire du réseau de service avant de le tuer et de promouvoir le secondaire. Il redémarre ensuite l’ancien processus et vérifie que son API reste indisponible. La procédure de production exige une exclusion durable de l’ancien primaire, y compris après son redémarrage. Deux bases indépendantes qui acceptent librement des écritures ne peuvent pas garantir ce solde commun. |
+| Multiplication des connexions ou compte très sollicité | PAY-D4/D7 exercent la contention et la saturation. Régler `DATABASE_POOL_SIZE` selon le nombre maximal d’instances et le budget de connexions restant après réservation pour l’administration et les migrations. |
+| Pagination concurrente et ordre des événements | PAY-H/H2/H3 vérifient la continuation par date et référence, les égalités et les nouvelles opérations. L’historique utilise les horodatages enregistrés. Il ne fournit pas un ordre global de causalité entre centres de données. |
+| Ancienne session, curseur étranger ou accès intercompte | PAY-F/F2/H et ACC-B vérifient les autorisations au niveau de l’API et l’absence d’effet durable. |
+| Perte de tous les exemplaires, restauration depuis une sauvegarde, bascule automatique du fournisseur | DIST-RESTORE exporte un instantané puis restaure les comptes, les références et les clés sur une base indépendante une fois les serveurs de réplication arrêtés. Les écritures ultérieures à la sauvegarde requièrent un archivage du journal ou une autre copie durable. Les objectifs de perte et de délai dépendent de l’hébergeur. Aucune qualification de ce type n’a été exécutée sur la production. |
+
+### Exécuter la qualification
+
+Depuis un clone qui contient le commit historique, lancer `pnpm test:ha` avec Docker, Bash et GNU timeout. La campagne crée son réseau privé, migre un volume neuf, construit les images des deux versions, exerce le primaire et les secondaires PostgreSQL 16 puis détruit ses ressources. `pnpm test:e2e` exécute séparément DIST-S et les scénarios de concurrence, de reprise et de migration.
+
+### Conditions d’exploitation
+
+1. Utiliser l’endpoint écrivain du fournisseur. Configurer une destination synchrone identifiée, `synchronous_commit=remote_apply` et le contrôle des accès de réplication. Activer `REQUIRE_SYNC_REPLICA=true` sur **toutes** les API du profil PostgreSQL synchrone. Le rôle SQL doit pouvoir observer la réplication. Un service managé utilisant un autre protocole de durabilité demande une qualification adaptée.
+2. Si le primaire devient injoignable, retirer le trafic et obtenir la preuve indépendante qu’il ne peut plus accepter d’écritures. Une panne de sonde HTTP ne constitue pas cette preuve. Quand l’exclusion est incertaine, suspendre la promotion.
+3. Promouvoir uniquement le secondaire synchrone ayant reçu les transactions confirmées. Conserver l’ancien primaire isolé, reconstruire un secondaire depuis la nouvelle chronologie, puis rétablir le routage vers le nouvel écrivain lorsque la réplication et la disponibilité sont rétablies.
+4. Pour un déploiement progressif, migrer d’abord, déployer les routes additives sur les API puis publier le client. Les anciens clients de création sur `POST /v1/users` exigent un routage exclusivement vers les versions qui comprennent leur jeton. Après une perte de réponse, conserver l’identité de la demande à travers les tentatives.
+
+La configuration Docker contient des identifiants synthétiques et un seul hôte physique. La réplication synchrone, la promotion et l’exclusion de l’ancien primaire sont décrites dans la [documentation PostgreSQL sur la réplication](https://www.postgresql.org/docs/16/warm-standby.html) et la [procédure de bascule](https://www.postgresql.org/docs/16/warm-standby-failover.html).
+
+### Preuves de la campagne distribuée
+
+Le projet Docker `digitwace-e2e-1796245016-2005772-24910` a validé 31 tests HTTP et les trois scénarios de cycle de vie. Image API `sha256:22b4895c409e707089ea7b5a5e9f76dbb913f874164bd700bcb4781c2d5996e7`, PostgreSQL `sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139`. Le test DIST-S détecte la mutation qui remplace `REPEATABLE READ` par `READ COMMITTED`. La transaction de lecture ajoutée pour authentifier le compte a nécessité de cibler explicitement le commit de la transaction ayant inséré le paiement dans le proxy de PAY-C3.
+
+La qualification HA finale `digitwace-ha-2015893-24570` a démarré avec un volume neuf et exécuté les migrations. Les tests HTTP ont vérifié la coexistence de versions, la lecture sur un secondaire, la pause d’application du WAL, la promotion, le redémarrage de l’ancien primaire isolé, la reconstruction de la redondance et la restauration indépendante. Le test exige un secondaire qui signale une position de rejeu du WAL. Une connexion de sauvegarde en cours de copie ne suffit pas. Les deux campagnes ont supprimé leurs conteneurs et volumes.
+
+La campagne a détecté les 70 mutations Stryker et les 14 mutations Docker. Les 8 tests frontend et les 5 tests unitaires API passent. L’audit des dépendances a terminé sans vulnérabilité connue.
