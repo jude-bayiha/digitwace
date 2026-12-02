@@ -21,9 +21,11 @@ Une demande est identifiée par le couple utilisateur et `Idempotency-Key`. Un r
 | PAY-E | P0 | Une fonction PostgreSQL de test vérifie le débit puis interrompt l'insertion | 500 générique, aucun paiement ni débit durable, même clé utilisable après retrait de la faute. |
 | PAY-E2 | P0 | Un trigger différé observe les deux écritures, retient la transaction puis fait échouer le commit | Pendant l’attente, le solde et l’historique exposent l’état validé précédent. Après le 500, les deux écritures sont annulées et un rejeu crée un seul paiement. |
 | PAY-F | P0 | Appels sans jeton, avec jeton invalide ou depuis un autre compte | 401 ou 404 suivant le cas, zéro lecture protégée et zéro écriture interdite. |
+| PAY-F2 | P0 | Soumettre un paiement valide sans jeton puis reprendre sa clé avec le jeton du compte | Réponse `401` avec défi Bearer, solde intact et zéro paiement en SQL. La demande autorisée crée ensuite un seul débit. |
 | PAY-G | P1 | Montants hors limites, fraction, objets invalides, clé absente ou invalide, et montant supérieur à la précision entière de JavaScript | 400 et aucun effet sur les entrées invalides, conversion exacte des montants valides. |
 | PAY-H | P1 | Plusieurs opérations, pagination, curseurs absents ou appartenant à un autre compte | Tri et pages sans doublon, fin signalée, curseur étranger ou inconnu invisible. |
 | PAY-H2 | P1 | Un paiement plus récent est enregistré entre deux pages | Le curseur poursuit la lecture des opérations plus anciennes sans répéter une ligne déjà affichée. |
+| PAY-H3 | P1 | Créer 101 paiements via HTTP et parcourir l’historique avec `limit=100` | Les deux pages contiennent 100 puis 1 paiement. Chaque référence créée apparaît exactement une fois et le dernier curseur vaut `null`. |
 | PAY-I | P0 | Écritures invalides directement sur le schéma PostgreSQL jetable | Contraintes effectives sur solde, montant, référence, idempotence et propriétaire. |
 | PAY-J | P0 | 84 opérations déterministes sur trois comptes, avec succès, refus, rejeux et conflits | Le solde après chaque opération correspond au modèle. Toutes les références sont uniques et les écritures finales en base correspondent au modèle. |
 | PAY-K | P0 | Un paiement est validé avant le redémarrage du processus API, avec PostgreSQL conservé | Le rejeu retourne 200 et la référence d’origine. Le détail, le solde et l’unique écriture restent cohérents. |
@@ -137,3 +139,9 @@ Projet Docker `digitwace-e2e-1796242042-1896528-26929`, empreinte source `ac316a
 | Migration | `5583d9b4153017eabe7fbf9c8c3e4f14c860f00ef3c80860a59346b86324b4b1` |
 | Passerelle | `f088815dd220d2d602cc2f861c4a4e729e30c36d6e1b577261be5100e5274cc3` |
 | Proxy PostgreSQL de test | `24c5bce34024d0bfcb969f153d1b538f7c44d2004ca4bfe00ec7a8ec8b044f1c` |
+
+## Reprise de la création depuis le portefeuille et preuves HTTP supplémentaires
+
+Le test frontend a d’abord échoué sur l’absence du Bearer dans la requête de création. Après correction, il retrouve le même jeton et le même solde après rechargement. Un parcours Chromium sur le frontend compilé a interrompu la première réponse HTTP simulée, rechargé l’onglet et utilisé **Reprendre la création**. Le champ conservait le solde en lecture seule et la deuxième requête a permis d’ouvrir le portefeuille. ACC-A vérifie séparément l’unicité du compte en PostgreSQL.
+
+PAY-F2 et PAY-H3 ont réussi dans les 30 tests HTTP de la suite Docker, projet `digitwace-e2e-1796243439-1932501-21192`. La suite a appliqué les migrations sur un volume neuf puis supprimé ses ressources. Image API `sha256:11b9d87e2e37797793ea4fc288d8b4e13c4c4013578e18adb1decc82465e3cfd`, image PostgreSQL `sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139`.

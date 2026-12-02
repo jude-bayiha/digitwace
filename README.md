@@ -29,7 +29,9 @@ Les données locales restent dans le volume PostgreSQL. Pour configurer un lance
 
 ### Depuis le portefeuille web
 
-Créez un compte avec 100 000 FCFA et envoyez un paiement de 30 000 FCFA. Le solde passe à 70 000 FCFA et la répartition affiche 30 000 FCFA débités. Sélectionnez une ligne de l’historique pour ouvrir son détail en lecture seule. Utilisez la recherche ou `Ctrl+K` (`⌘K` sur Mac) pour saisir une référence. Une demande interrompue propose un rejeu avec la clé initiale. Le compte de démonstration est conservé dans l’onglet pendant sa session.
+Créez un compte avec 100 000 FCFA et envoyez un paiement de 30 000 FCFA. Le solde passe à 70 000 FCFA et la répartition affiche 30 000 FCFA débités. Sélectionnez une ligne de l’historique pour ouvrir son détail en lecture seule. Utilisez la recherche ou `Ctrl+K` (`⌘K` sur Mac) pour saisir une référence. Un paiement interrompu peut être rejoué avec sa clé initiale. Le compte de démonstration est conservé dans l’onglet pendant sa session.
+
+Si la réponse de création du compte se perd, choisissez **Reprendre la création** dans le même onglet. Le portefeuille conserve le jeton et le solde initial avant le premier envoi, même après un rechargement. Si le navigateur empêche cet enregistrement, le portefeuille vous le signale avant tout envoi.
 
 ### Depuis l’API
 
@@ -107,9 +109,9 @@ pnpm test:mutation  # Stryker et mutations ciblées sur l’API et le schéma
 pnpm verify        # Lint, compilation, types, tests, mutations et audit des dépendances
 ```
 
-Les tests Docker créent et suppriment leurs propres conteneurs, réseau et volume. Ils utilisent des comptes synthétiques et couvrent entre autres les pertes de réponse, les paiements simultanés sur deux instances, la saturation du pool, l’arrêt de l’API pendant un paiement et l’indisponibilité de PostgreSQL. Les rapports de mutation sont générés dans `apps/api/reports/`.
+Les tests Docker créent et suppriment leurs propres conteneurs, réseau et volume. Ils utilisent des comptes synthétiques et couvrent entre autres les pertes de réponse, les paiements simultanés sur deux instances, la saturation du pool, l’arrêt de l’API pendant un paiement et l’indisponibilité de PostgreSQL. Un test soumet un paiement sans jeton et vérifie en base que le solde et l’historique restent intacts. Un autre crée 101 paiements et retrouve chaque référence une seule fois sur une première page de 100 paiements puis une dernière page contenant le paiement restant. Les rapports de mutation sont générés dans `apps/api/reports/`.
 
-La dernière campagne a validé 28 tests HTTP, trois scénarios d’arrêt et de redémarrage, 5 tests unitaires API et 4 tests frontend. Elle a détecté 83 mutations, dont 70 avec Stryker et 13 avec Docker.
+La dernière campagne a validé 30 tests HTTP, trois scénarios d’arrêt et de redémarrage, 5 tests unitaires API et 6 tests frontend. Elle a détecté 83 mutations, dont 70 avec Stryker et 13 avec Docker.
 
 Voir les [choix techniques](docs/architecture.md) et la [matrice des scénarios et des preuves](docs/testing/payments.md).
 
