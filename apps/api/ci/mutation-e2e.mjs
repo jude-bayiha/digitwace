@@ -55,7 +55,7 @@ const mutations = [
 ];
 
 const files = [
-  '.dockerignore', 'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
+  '.dockerignore', 'api/gateway.js', 'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
   ...['package.json', 'tsconfig.json', 'prisma.config.ts', 'Dockerfile',
     'compose.yaml', 'compose.test.yaml', 'ci/e2e.sh'].map(file => `${api}/${file}`),
 ];

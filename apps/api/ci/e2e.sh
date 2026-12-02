@@ -53,21 +53,29 @@ fingerprint="$(
   {
     find src prisma test -type f -not -path 'src/generated/*' -print0 | sort -z | xargs -0 sha256sum
     sha256sum Dockerfile compose.yaml compose.test.yaml tsconfig.json prisma.config.ts \
-      package.json ../../package.json ../../pnpm-lock.yaml ../../pnpm-workspace.yaml
+      package.json ci/e2e.sh ../../api/gateway.js ../../package.json ../../pnpm-lock.yaml ../../pnpm-workspace.yaml
   } | sha256sum
 )"
 echo "Source fingerprint ${fingerprint%% *}"
 "${compose[@]}" build api migrate verify
 "${compose[@]}" up -d --wait --wait-timeout 60 api
-for service in api database migrate; do
+test_files=(test/payments.e2e.test.cjs)
+if [[ -z "$test_pattern" || "${E2E_EXTENDED:-}" == 1 ]]; then
+  "${compose[@]}" build gateway database-proxy
+  "${compose[@]}" up -d --wait --wait-timeout 40 gateway
+  test_files+=(test/resilience.e2e.test.cjs)
+fi
+services=(api database migrate)
+if [[ ${#test_files[@]} == 2 ]]; then services+=(gateway database-proxy); fi
+for service in "${services[@]}"; do
   container="$("${compose[@]}" ps -a -q "$service")"
   docker inspect --format '{{.Name}} {{.Image}}' "$container"
 done
 "${compose[@]}" logs --no-color migrate
 
 test_status=0
-"${compose[@]}" run --rm --no-deps verify node --test \
-  --test-name-pattern="${test_pattern:-.}" test/payments.e2e.test.cjs || test_status=$?
+"${compose[@]}" run --rm --no-deps verify node --test --test-concurrency=1 \
+  --test-name-pattern="${test_pattern:-.}" "${test_files[@]}" || test_status=$?
 echo "E2E verify exit status $test_status"
 if (( test_status != 0 )); then exit "$test_status"; fi
 
@@ -96,4 +104,5 @@ if [[ -z "$test_pattern" ]]; then
       --include "src/**/*.ts" --exclude "src/generated/**" --exclude-after-remap \
       --check-coverage --lines 90 --functions 90 --branches 80 --statements 90
   '
+
 fi

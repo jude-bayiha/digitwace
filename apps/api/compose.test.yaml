@@ -9,4 +9,24 @@ services:
       target: verify
     environment:
       API_URL: http://api:3000
+      API_GATEWAY_URL: http://gateway:3000/api
+      PG_PROXY_CONTROL: http://database-proxy:3001
       DATABASE_URL: postgresql://digitwace:digitwace-local@database:5432/digitwace
+  gateway:
+    extends:
+      service: api
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+      target: gateway-test
+    environment:
+      DATABASE_URL: postgresql://digitwace:digitwace-local@database-proxy:5432/digitwace?sslmode=disable
+    depends_on:
+      database-proxy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready',{signal:AbortSignal.timeout(2000)}).then(r=>{if(!r.ok)process.exitCode=1},()=>{process.exitCode=1})"]
+  database-proxy:
+    extends:
+      service: verify
+    command: ["node", "test/commit-proxy.cjs"]

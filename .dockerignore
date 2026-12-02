@@ -1,10 +1,12 @@
 .git
 .concord
 .artifacts
+.openidea
+.vercel
 **/node_modules
 **/dist
 **/coverage
 **/reports
 **/.stryker-tmp
-**/.env
+**/.env*
 **/src/generated

@@ -3,7 +3,7 @@ const { createApp } = require('../apps/api/dist/bootstrap.js');
 let initialization;
 
 async function createHandler() {
-  const app = await createApp();
+  const app = await createApp('/api');
   await app.init();
   return app.getHttpAdapter().getInstance();
 }

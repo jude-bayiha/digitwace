@@ -12,6 +12,7 @@ import { PaymentService, paymentView } from './payment.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 const optionalUuid = new ParseUUIDPipe({ version: '4', optional: true });
+type ApiResponse = Response<unknown, { publicPrefix: string }>;
 
 @Controller('v1')
 export class ApiController {
@@ -21,9 +22,9 @@ export class ApiController {
   ) {}
 
   @Post('users')
-  async createUser(@Body() body: unknown, @Res({ passthrough: true }) response: Response) {
+  async createUser(@Body() body: unknown, @Res({ passthrough: true }) response: ApiResponse) {
     const account = await this.accounts.create(initialBalance(singleField(body, 'initialBalance')));
-    response.location(`/v1/users/${account.id}/balance`);
+    response.location(`${response.locals.publicPrefix}/v1/users/${account.id}/balance`);
     return account;
   }
 
@@ -40,13 +41,13 @@ export class ApiController {
     @Req() request: AccountRequest,
     @Headers('idempotency-key') key: unknown,
     @Body() body: unknown,
-    @Res({ passthrough: true }) response: Response,
+    @Res({ passthrough: true }) response: ApiResponse,
   ) {
     const owner = this.ownedAccount(userId, request);
     const amount = paymentAmount(singleField(body, 'amount'));
     const result = await this.payments.pay(owner, amount, idempotencyKey(key));
     const payment = paymentView(result.payment);
-    response.location(`/v1/payments/${payment.reference}`);
+    response.location(`${response.locals.publicPrefix}/v1/payments/${payment.reference}`);
     if (payment.status === PaymentStatus.REJECTED) {
       response.status(422);
       return { error: { code: 'INSUFFICIENT_FUNDS', message: 'Available balance is too low' }, payment };

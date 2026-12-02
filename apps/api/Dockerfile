@@ -33,6 +33,11 @@ USER node
 EXPOSE 3000
 CMD ["node", "dist/main.js"]
 
+FROM runtime AS gateway-test
+COPY api/gateway.js /app/api/gateway.js
+COPY apps/api/test/serve-gateway.cjs ./serve-gateway.cjs
+CMD ["node", "serve-gateway.cjs"]
+
 FROM build AS verify
 WORKDIR /app/apps/api
 COPY apps/api/test ./test
